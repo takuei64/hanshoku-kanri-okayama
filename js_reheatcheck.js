@@ -35,8 +35,8 @@ var ReheatCheck = {
     ReheatCheck.render();
   },
 
-  confirmDone: function(sowNo) {
-    if (!OfflineSync.enqueue('recordStatusChange', [sowNo, '再発情確認終了', App.today()], {
+  confirmDone: async function(sowNo) {
+    if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, '再発情確認終了', App.today()], {
       applyLocal: function() { ReheatCheck.removeLocal(sowNo); }
     })) return;
     App.toast('確認済 No.' + sowNo);

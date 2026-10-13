@@ -4,6 +4,7 @@ var OfflineSync = {
   storageKey: 'hanshoku-kanri-okayama-v1:offline-queue',
   queue: [], callbacks: {}, sending: false, checking: false, activeSendToken: '', retryTimer: null,
   initialized: false, storageAvailable: true, networkState: 'unknown', needsRefresh: false,
+  reservations: {}, durableSubmissions: {},
   mutationRevision: function() {
     var keys=[];
     try { for (var i=0;i<localStorage.length;i++) {
@@ -77,9 +78,11 @@ var OfflineSync = {
       op.updatedAt = Math.max(Date.now(), Number(existing && existing.updatedAt || 0) + 1);
       localStorage.setItem(this.opKey(op.id), JSON.stringify(op)); this.storageAvailable = true;
       this.saveQueue();
-      if (typeof PwaSyncStore !== 'undefined') PwaSyncStore.putOperation(op, { explicitRetry: !!explicitRetry }).then(function() {
-        if (typeof PwaBackgroundSync !== 'undefined') PwaBackgroundSync.register();
-      }).catch(function() {});
+      if (typeof PwaSyncStore !== 'undefined') this.reservations[op.id] = PwaSyncStore.putOperation(op, { explicitRetry: !!explicitRetry }).then(function() {
+        return typeof PwaAuth !== 'undefined' ? PwaAuth.restoreCredentials() : null;
+      }).then(function() {
+        return typeof PwaBackgroundSync !== 'undefined' ? PwaBackgroundSync.register() : false;
+      }).catch(function() { return false; });
       return true;
     } catch (e) { this.storageAvailable = false; return false; }
   },
@@ -95,6 +98,18 @@ var OfflineSync = {
     if (handlers && handlers.applyLocal) handlers.applyLocal();
     if (App.commitLocalMutation && before) App.commitLocalMutation(op, before); else App.captureSnapshot();
     this.updateStatus(); setTimeout(function() { OfflineSync.process(); }, 0); return op.id;
+  },
+  // Screens wait for the local IDB commit and sync registration, never for a network request.
+  enqueueDurably: function(type, args, handlers) {
+    var key = type + ':' + JSON.stringify(args || []);
+    if (this.durableSubmissions[key]) return this.durableSubmissions[key];
+    var id = this.enqueue(type, args, handlers);
+    if (!id) return Promise.resolve(null);
+    var pending = Promise.resolve(this.reservations[id]).then(function() { return id; }).finally(function() {
+      delete OfflineSync.durableSubmissions[key]; delete OfflineSync.reservations[id];
+    });
+    this.durableSubmissions[key] = pending;
+    return pending;
   },
   pendingCount: function() { return this.queue.filter(function(op) { return op.state !== 'failed'; }).length; },
   failedCount: function() { return this.queue.filter(function(op) { return op.state === 'failed'; }).length; },
@@ -254,6 +269,7 @@ var OfflineSync = {
     try {
       // Tombstone before removal prevents stale callbacks from resurrecting completed work.
       localStorage.setItem(this.doneKey(id), String(Date.now())); localStorage.removeItem(this.opKey(id)); this.saveQueue();
+      delete this.reservations[id];
       if (typeof PwaSyncStore !== 'undefined') PwaSyncStore.acknowledge(id).catch(function() {}); return true;
     } catch (e) { this.storageAvailable=false; return false; }
   },

@@ -41,7 +41,7 @@ function screens({ failSave = false, saved = new Map() } = {}) {
   }
   context.OfflineSync = {
     queue: [],
-    enqueue(type, args, handlers = {}) {
+    enqueueDurably(type, args, handlers = {}) {
       if (failSave) return null;
       const op = { id: `operation-${this.queue.length + 1}`, type, args: copy(args), state: 'pending' };
       this.queue.push(op);
@@ -76,26 +76,26 @@ function screens({ failSave = false, saved = new Map() } = {}) {
 }
 
 const routes = {
-  '繁殖上部': env => {
+  '繁殖上部': async env => {
     env.fill({ 'move-sow': 42, 'move-pen': 100, 'move-date': '2026-10-09' });
-    env.c.Breeding.submitMove();
+    await env.c.Breeding.submitMove();
   },
-  '現在地Pen': env => {
+  '現在地Pen': async env => {
     env.c.SowLocation.moveSowNo = '42';
     env.fill({ 'loc-move-pen': 100, 'loc-move-date': '2026-10-09' });
-    env.c.SowLocation.submitMove();
+    await env.c.SowLocation.submitMove();
   },
-  '分娩移動': env => {
+  '分娩移動': async env => {
     env.c.Farrowing.selectedSow = '42';
     env.fill({ 'farrow-move-pen': 100, 'farrow-move-date': '2026-10-09' });
-    env.c.Farrowing.confirmMove();
+    await env.c.Farrowing.confirmMove();
   }
 };
 
 for (const [name, submit] of Object.entries(routes)) {
-  test(`${name}: offline move updates all lists, area/date, tasks and survives reload`, () => {
+  test(`${name}: offline move updates all lists, area/date, tasks and survives reload`, async () => {
     const env = screens();
-    submit(env);
+    await submit(env);
     for (const state of [env, screens({ saved: env.saved })]) {
       for (const listName of ['SowLocation', 'PostMating', 'ReheatCheck', 'Farrowing', 'PregCheck']) {
         const sow = state.c[listName].list[0];
@@ -115,10 +115,10 @@ for (const [name, submit] of Object.entries(routes)) {
     }
   });
 
-  test(`${name}: failed durable save leaves form and all lists unchanged`, () => {
+  test(`${name}: failed durable save leaves form and all lists unchanged`, async () => {
     const env = screens({ failSave: true });
     const before = env.snapshot();
-    submit(env);
+    await submit(env);
     assert.deepEqual(env.snapshot(), before);
     assert.equal(env.c.OfflineSync.queue.length, 0);
     assert.equal(env.hidden.length, 0);
@@ -126,7 +126,7 @@ for (const [name, submit] of Object.entries(routes)) {
   });
 }
 
-test('離乳同時移動 updates destination task target and persists after restart', () => {
+test('離乳同時移動 updates destination task target and persists after restart', async () => {
   const env = screens();
   env.c.SowLocation.list[0].area = '分娩舎';
   env.c.SowLocation.list[0].penNo = '100';
@@ -134,7 +134,7 @@ test('離乳同時移動 updates destination task target and persists after rest
   env.c.PenTask.list[0].penNo = '100';
   env.c.Weaning.selectedSow = '42';
   env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': '10', 'weaning-pen': '6' });
-  env.c.Weaning.submit();
+  await env.c.Weaning.submit();
   const restarted = screens({ saved: env.saved });
   const row = restarted.c.SowLocation.list[0];
   assert.equal(row.penNo, '6');
@@ -147,32 +147,32 @@ test('離乳同時移動 updates destination task target and persists after rest
   assert.equal(restarted.c.OfflineSync.queue[0].type, 'recordWeaning');
 });
 
-test('existing destination Pen task completions stay at their Pen; past move cannot undo later current location', () => {
+test('existing destination Pen task completions stay at their Pen; past move cannot undo later current location', async () => {
   const env = screens();
   env.c.PenTask.list.push({ penNo: '100', areaType: 'farrowing', sows: ['44'], tasks: { '鉄剤': { state: 'done', date: '2026-10-08' } } });
-  routes['繁殖上部'](env);
+  await routes['繁殖上部'](env);
   assert.deepEqual(copy(env.c.PenTask.findPen('100').sows), ['44', '42']);
   assert.equal(env.c.PenTask.findPen('100').tasks['鉄剤'].state, 'done');
   env.c.SowLocation.applyMovementLocal('42', '2', '2026-10-05');
   assert.equal(env.c.SowLocation.list[0].penNo, '100');
 });
 
-test('BT, task completion and cancellation persist without server callbacks', () => {
+test('BT, task completion and cancellation persist without server callbacks', async () => {
   const env = screens();
   env.c.Breeding.selectedSow = '42';
   env.fill({ 'bt-value': 11.5, 'bt-date': '2026-10-09', 'pentask-date': '2026-10-09' });
-  env.c.Breeding.submitBT();
+  await env.c.Breeding.submitBT();
   env.c.PenTask.selectedPen = '2';
-  env.c.PenTask.submit();
+  await env.c.PenTask.submit();
   assert.equal(env.c.PenTask.findPen('2').tasks['ワクチン'].state, 'done');
-  env.c.PenTask.undo('ワクチン', '2026-10-09');
+  await env.c.PenTask.undo('ワクチン', '2026-10-09');
   const restarted = screens({ saved: env.saved });
   for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) assert.equal(restarted.c[name].list[0].btHistory[0].bt, 11.5);
   assert.notEqual(restarted.c.PenTask.findPen('2').tasks['ワクチン'].state, 'done');
   assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['recordBTValue', 'recordPenTasks', 'deletePenTask']);
 });
 
-test('cached card edits and deletes work offline and are not reintroduced after reopening', () => {
+test('cached card edits and deletes work offline and are not reintroduced after reopening', async () => {
   const env = screens();
   const data = { info: { sowNo: '42' }, currentPen: '2', timeline: [
     { event: '種付', date: '2026-09-01', detail: '' },
@@ -183,8 +183,8 @@ test('cached card edits and deletes work offline and are not reintroduced after 
   env.c.SowCard.editIndex = 1;
   env.c.SowCard.editOriginal = copy(data.timeline[1]);
   env.fill({ 'history-edit-date': '2026-10-09', 'history-edit-bt': 12 });
-  env.c.SowCard.submitEdit();
-  env.c.SowCard.confirmDeleteMating('42', '2026-09-01');
+  await env.c.SowCard.submitEdit();
+  await env.c.SowCard.confirmDeleteMating('42', '2026-09-01');
   const restarted = screens({ saved: env.saved });
   restarted.c.SowCard.search('42');
   assert.equal(restarted.c.SowCard.currentData.timeline.length, 1);
@@ -192,7 +192,7 @@ test('cached card edits and deletes work offline and are not reintroduced after 
   assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['updateBTRecord', 'deleteMatingRecord']);
 });
 
-test('a delayed card response cannot overwrite an input that already synchronized while it was in flight', () => {
+test('a delayed card response cannot overwrite an input that already synchronized while it was in flight', async () => {
   const env = screens();
   env.c.navigator.onLine = true;
   let revision = 'before';
@@ -211,38 +211,38 @@ test('a delayed card response cannot overwrite an input that already synchronize
   assert.equal(env.c.SowCard.loadCached('42').currentPen, '100');
 });
 
-test('every domain mutation stops before changing data or hiding its input if persistence fails', () => {
+test('every domain mutation stops before changing data or hiding its input if persistence fails', async () => {
   const actions = [
-    env => { env.c.Breeding.selectedSow = '42'; env.fill({ 'bt-value': 10, 'bt-date': '2026-10-09' }); env.c.Breeding.submitBT(); },
-    env => { env.c.Breeding.pendingAction = { type: 'mating', sowNo: '42' }; env.c.Breeding.confirmStatus(); },
-    env => { env.c.Breeding.pendingAction = { type: 'status', sowNo: '42', status: '測定終了' }; env.c.Breeding.confirmStatus(); },
-    env => env.c.Breeding.confirmDeleteBT('42', '2026-10-09', 10),
-    env => env.c.PostMating.confirmDone('42'),
-    env => env.c.ReheatCheck.confirmDone('42'),
-    env => env.c.PregCheck.confirm('42', '空胎'),
-    env => { env.c.Weaning.selectedSow = '42'; env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': 10, 'weaning-pen': 6 }); env.c.Weaning.submit(); },
-    env => { env.c.Farrowing.recordSowNo = '42'; env.fill({ 'farrow-record-date': '2026-10-09', 'farrow-record-total': 12, 'farrow-record-still': 1 }); env.c.Farrowing.confirmRecord(); },
-    env => { env.fill({ 'accident-sow': 42, 'accident-date': '2026-10-09', 'accident-count': 1 }); env.c.Farrowing.submitAccident(); },
-    env => { env.c.SowLocation.actionSowNo = '42'; env.fill({ 'death-date': '2026-10-09', 'death-count': 1 }); env.c.SowLocation.submitDeath(); },
-    env => { env.c.PenTask.selectedPen = '2'; env.c.PenTask.submit(); },
-    env => { env.c.PenTask.selectedPen = '2'; env.c.PenTask.undo('ワクチン', '2026-10-01'); },
-    env => env.c.SowCard.confirmDeleteMating('42', '2026-09-01'),
-    env => env.c.SowCard.confirmDeleteFarrowing('42', '2026-09-01', 10, 1),
-    env => env.c.SowCard.confirmDeleteWeaning('42', '2026-09-01', 9, 1),
-    env => env.c.SowCard.confirmDelete('42', '2026-09-01', '', 10, ''),
-    env => { env.c.Mating.sowNo = '42'; env.c.Mating.submit(); }
+    async env => { env.c.Breeding.selectedSow = '42'; env.fill({ 'bt-value': 10, 'bt-date': '2026-10-09' }); await env.c.Breeding.submitBT(); },
+    async env => { env.c.Breeding.pendingAction = { type: 'mating', sowNo: '42' }; await env.c.Breeding.confirmStatus(); },
+    async env => { env.c.Breeding.pendingAction = { type: 'status', sowNo: '42', status: '測定終了' }; await env.c.Breeding.confirmStatus(); },
+    async env => await env.c.Breeding.confirmDeleteBT('42', '2026-10-09', 10),
+    async env => await env.c.PostMating.confirmDone('42'),
+    async env => await env.c.ReheatCheck.confirmDone('42'),
+    async env => await env.c.PregCheck.confirm('42', '空胎'),
+    async env => { env.c.Weaning.selectedSow = '42'; env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': 10, 'weaning-pen': 6 }); await env.c.Weaning.submit(); },
+    async env => { env.c.Farrowing.recordSowNo = '42'; env.fill({ 'farrow-record-date': '2026-10-09', 'farrow-record-total': 12, 'farrow-record-still': 1 }); await env.c.Farrowing.confirmRecord(); },
+    async env => { env.fill({ 'accident-sow': 42, 'accident-date': '2026-10-09', 'accident-count': 1 }); await env.c.Farrowing.submitAccident(); },
+    async env => { env.c.SowLocation.actionSowNo = '42'; env.fill({ 'death-date': '2026-10-09', 'death-count': 1 }); await env.c.SowLocation.submitDeath(); },
+    async env => { env.c.PenTask.selectedPen = '2'; await env.c.PenTask.submit(); },
+    async env => { env.c.PenTask.selectedPen = '2'; await env.c.PenTask.undo('ワクチン', '2026-10-01'); },
+    async env => await env.c.SowCard.confirmDeleteMating('42', '2026-09-01'),
+    async env => await env.c.SowCard.confirmDeleteFarrowing('42', '2026-09-01', 10, 1),
+    async env => await env.c.SowCard.confirmDeleteWeaning('42', '2026-09-01', 9, 1),
+    async env => await env.c.SowCard.confirmDelete('42', '2026-09-01', '', 10, ''),
+    async env => { env.c.Mating.sowNo = '42'; await env.c.Mating.submit(); }
   ];
   for (let i = 0; i < actions.length; i++) {
     const env = screens({ failSave: true });
     const before = env.snapshot();
-    actions[i](env);
+    await actions[i](env);
     assert.deepEqual(env.snapshot(), before, `action ${i}`);
     assert.equal(env.hidden.length, 0, `action ${i}`);
     assert.equal(env.notices.length, 0, `action ${i}`);
   }
 });
 
-test('GitHub Pages and Apps Script screen implementations match', () => {
+test('GitHub Pages and Apps Script screen implementations match', async () => {
   for (const name of [...domains, 'app', 'offline', 'snapshot']) {
     const source = fs.readFileSync(path.join(root, `js_${name}.js`), 'utf8').trim();
     const gas = fs.readFileSync(path.join(root, `apps-script-project/js_${name}.html`), 'utf8').replace(/^<script>\s*/, '').replace(/\s*<\/script>\s*$/, '').trim();

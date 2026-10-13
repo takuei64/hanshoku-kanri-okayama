@@ -74,6 +74,9 @@
 
   var PwaAuth = {
     storageKey: STORAGE_NAMESPACE + ':auth-token',
+    refreshKey: STORAGE_NAMESPACE + ':refresh-token',
+    credentialTimeKey: STORAGE_NAMESPACE + ':auth-updated-at',
+    renewal: null,
     overlay: null,
     frame: null,
     prompt: null,
@@ -83,18 +86,63 @@
       try { return localStorage.getItem(PwaAuth.storageKey) || ''; } catch (e) { return ''; }
     },
 
-    saveToken: function(token) {
-      try { localStorage.setItem(PwaAuth.storageKey, token); } catch (e) {}
-      if (typeof App !== 'undefined') App.authToken = token;
-      PwaNetwork.invalidate();
-      if (global.PwaSyncStore) global.PwaSyncStore.saveToken(token).then(function() { PwaBackgroundSync.register(); }).catch(function() {});
+    loadCredentials: function() {
+      try {
+        return { token: PwaAuth.loadToken(), refreshToken: localStorage.getItem(PwaAuth.refreshKey) || '',
+          updatedAt: Number(localStorage.getItem(PwaAuth.credentialTimeKey) || 0) };
+      } catch (e) { return { token: PwaAuth.loadToken(), refreshToken: '', updatedAt: 0 }; }
     },
 
-    clearToken: function() {
-      try { localStorage.removeItem(PwaAuth.storageKey); } catch (e) {}
-      if (typeof App !== 'undefined') App.authToken = '';
-      if (global.PwaSyncStore) global.PwaSyncStore.saveToken('').catch(function() {});
+    applyCredentials: function(credentials) {
+      try {
+        localStorage.setItem(PwaAuth.storageKey, credentials.token || '');
+        localStorage.setItem(PwaAuth.refreshKey, credentials.refreshToken || '');
+        localStorage.setItem(PwaAuth.credentialTimeKey, String(credentials.updatedAt || 0));
+      } catch (e) {}
+      if (typeof App !== 'undefined') App.authToken = credentials.token || '';
+      if (typeof PwaNetwork !== 'undefined') PwaNetwork.invalidate();
     },
+
+    restoreCredentials: function() {
+      if (!global.PwaSyncStore) return Promise.resolve(PwaAuth.loadCredentials());
+      return global.PwaSyncStore.getCredentials().then(function(stored) {
+        var local = PwaAuth.loadCredentials();
+        if ((stored.token || stored.refreshToken) && Number(stored.updatedAt || 0) >= local.updatedAt) {
+          PwaAuth.applyCredentials(stored); return stored;
+        }
+        return global.PwaSyncStore.saveCredentials(local).then(function(saved) {
+          if (saved.token !== local.token || saved.refreshToken !== local.refreshToken || saved.updatedAt !== local.updatedAt) PwaAuth.applyCredentials(saved);
+          return saved;
+        });
+      }).catch(function() { return PwaAuth.loadCredentials(); });
+    },
+
+    saveToken: function(token, refreshToken) {
+      var previous = PwaAuth.loadCredentials();
+      var credentials = { token: token, refreshToken: refreshToken === undefined ? previous.refreshToken : refreshToken,
+        updatedAt: Math.max(Date.now(), previous.updatedAt + 1) };
+      PwaAuth.applyCredentials(credentials);
+      if (!global.PwaSyncStore) return Promise.resolve(credentials);
+      return global.PwaSyncStore.saveCredentials(credentials).then(function(saved) {
+        if (saved.updatedAt > credentials.updatedAt) PwaAuth.applyCredentials(saved);
+        PwaBackgroundSync.register(); return saved;
+      }).catch(function() { return credentials; });
+    },
+
+    renew: function() {
+      if (PwaAuth.renewal) return PwaAuth.renewal;
+      PwaAuth.renewal = PwaAuth.restoreCredentials().then(function(credentials) {
+        if (!credentials.refreshToken && !credentials.token) throw { category: 'auth', authRequired: true };
+        return global.PwaAuthTransport.renew(BACKEND_URL, credentials).then(function(result) {
+          var current = PwaAuth.loadCredentials();
+          if ((current.token && current.token !== credentials.token) || current.refreshToken !== credentials.refreshToken) return current;
+          return PwaAuth.saveToken(result.token, result.refreshToken);
+        });
+      }).finally(function() { PwaAuth.renewal = null; });
+      return PwaAuth.renewal;
+    },
+
+    clearToken: function() { return PwaAuth.saveToken(''); }, // Retain the device credential for automatic renewal.
 
     ensureUi: function() {
       if (PwaAuth.overlay || !document.body) return;
@@ -187,7 +235,7 @@
         var token = url.searchParams.get('token') || '';
         if (!token) return;
         try { event.source.postMessage({ type: 'breeding-wrapper-ack' }, '*'); } catch (e) {}
-        PwaAuth.saveToken(token);
+        PwaAuth.saveToken(token, data.refreshToken);
         PwaAuth.hideLogin();
         if (PwaAuth.prompt) PwaAuth.prompt.hidden = true;
         PwaShell.onAuthenticated();
@@ -226,7 +274,7 @@
         return;
       }
 
-      if (!token && method !== 'ping') {
+      if (!token && method !== 'ping' && method !== 'renewAuthToken') {
         PwaAuth.showLogin();
         setTimeout(function() {
           if (failure) failure({ message: '認証が必要です', category: 'auth', authRequired: true });
@@ -270,6 +318,10 @@
       var call = PwaJsonp.calls[response.requestId];
       if (!call) return;
       if (response.authRequired) {
+        if (call.method === 'renewAuthToken') {
+          PwaJsonp.finish(response.requestId, false, null, { message: response.error || '認証が切れました', category: 'auth', authRequired: true });
+          return;
+        }
         if (call.token !== PwaAuth.loadToken()) {
           PwaJsonp.finish(response.requestId, false, null, { message: '新しい認証で再送します', category: 'network', retryable: true });
           return;
@@ -325,13 +377,28 @@
             done({ state: 'server', reachable: false, authenticated: false });
             return;
           }
-          done({ state: result.status === 'server' ? 'server' : (result.authenticated ? 'online' : 'auth'), reachable: true, authenticated: result.authenticated === true });
+          done({ state: result.status === 'server' ? 'server' : (result.authenticated ? 'online' : 'auth'), reachable: true, authenticated: result.authenticated === true, protocolVersion: result.protocolVersion });
         }, function(error) {
           done({ state: error && error.category === 'server' ? 'server' : 'offline', reachable: false, authenticated: false });
         }, { timeoutMs: Number(APP_CONFIG.pingTimeoutMs) || 3500 });
       }).then(function(result) {
+        var credentials = PwaAuth.loadCredentials();
+        if (result.state === 'online' && result.protocolVersion >= 3 && !credentials.refreshToken && credentials.token) {
+          PwaAuth.renew().catch(function() {}); // Upgrade a valid old session without slowing down input.
+        }
+        if (result.state === 'auth' && credentials.refreshToken) {
+          return PwaAuth.renew().then(function() {
+            var online = { state: 'online', reachable: true, authenticated: true };
+            PwaNetwork.result = online; PwaNetwork.checkedAt = Date.now(); return online;
+          }).catch(function(error) {
+            var failed = { state: error && error.authRequired ? 'auth' : 'server', reachable: true, authenticated: false };
+            PwaNetwork.result = failed; return failed;
+          });
+        }
+        return result;
+      }).then(function(result) {
         PwaNetwork.pending = null;
-        if (requestedToken !== PwaAuth.loadToken()) return PwaNetwork.check(true);
+        if (requestedToken !== PwaAuth.loadToken() && !result.authenticated) return PwaNetwork.check(true);
         if (typeof OfflineSync !== 'undefined') OfflineSync.updateStatus();
         return result;
       });
@@ -342,17 +409,24 @@
   var PwaBackgroundSync = {
     register: function() {
       if (!navigator.serviceWorker) return Promise.resolve(false);
-      return navigator.serviceWorker.ready.then(function(registration) {
+      var ready = new Promise(function(resolve) {
+        var timer = setTimeout(function() { resolve(null); }, 2000);
+        navigator.serviceWorker.ready.then(function(registration) { clearTimeout(timer); resolve(registration); }, function() { clearTimeout(timer); resolve(null); });
+      });
+      return ready.then(function(registration) {
+        if (!registration) return false;
         if (!registration.sync) return false;
         return registration.sync.register('okayama-pending-operations').then(function() { return true; });
       }).catch(function() { return false; });
     },
     init: function() {
-      if (global.PwaSyncStore) global.PwaSyncStore.saveToken(PwaAuth.loadToken()).catch(function() {});
+      PwaAuth.restoreCredentials();
       if (!navigator.serviceWorker) return;
       navigator.serviceWorker.addEventListener('message', function(event) {
         var type = (event.data || {}).type || '';
-        if (type.indexOf('pwa-sync-') === 0 && typeof OfflineSync !== 'undefined') OfflineSync.retryPendingNow();
+        if (type.indexOf('pwa-sync-') === 0 && typeof OfflineSync !== 'undefined') {
+          PwaAuth.restoreCredentials().then(function() { OfflineSync.retryPendingNow(); });
+        }
         if (type === 'pwa-update-ready') PwaShell.showUpdateNotice();
       });
       var hadController = !!navigator.serviceWorker.controller;

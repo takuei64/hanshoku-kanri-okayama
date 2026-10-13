@@ -81,14 +81,37 @@
         request.onsuccess = function() { done(request.result || []); };
       });
     },
-    saveToken: function(token) {
-      return transaction(['settings'], 'readwrite', function(tx) { tx.objectStore('settings').put(String(token || ''), 'auth-token'); });
-    },
-    getToken: function() {
-      return transaction(['settings'], 'readonly', function(tx, done) {
-        var request = tx.objectStore('settings').get('auth-token');
-        request.onsuccess = function() { done(request.result || ''); };
+    saveCredentials: function(credentials, expectedToken) {
+      return transaction(['settings'], 'readwrite', function(tx, done) {
+        var store = tx.objectStore('settings'), request = store.get('credentials');
+        request.onsuccess = function() {
+          var existing = request.result;
+          if (existing && ((expectedToken !== undefined && existing.token !== expectedToken && existing.token !== credentials.token) ||
+              Number(existing.updatedAt || 0) > Number(credentials.updatedAt || 0))) { done(existing); return; }
+          var saved = {
+            token: String(credentials.token || ''), refreshToken: String(credentials.refreshToken || ''),
+            updatedAt: Number(credentials.updatedAt || Date.now())
+          };
+          store.put(saved, 'credentials'); store.put(saved.token, 'auth-token'); done(saved);
+        };
       });
-    }
+    },
+    getCredentials: function() {
+      return transaction(['settings'], 'readonly', function(tx, done) {
+        var store = tx.objectStore('settings'), request = store.get('credentials');
+        request.onsuccess = function() {
+          if (request.result) { done(request.result); return; }
+          var legacy = store.get('auth-token');
+          legacy.onsuccess = function() { done({ token: legacy.result || '', refreshToken: '', updatedAt: 0 }); };
+        };
+      });
+    },
+    saveToken: function(token) {
+      return this.getCredentials().then(function(credentials) {
+        credentials.token = String(token || ''); credentials.updatedAt = Date.now();
+        return global.PwaSyncStore.saveCredentials(credentials);
+      });
+    },
+    getToken: function() { return this.getCredentials().then(function(credentials) { return credentials.token; }); }
   };
 })(typeof window !== 'undefined' ? window : self);

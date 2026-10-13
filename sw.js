@@ -1,12 +1,12 @@
 'use strict';
 
-importScripts('./pwa-config.js', './sync-store.js');
+importScripts('./pwa-config.js', './sync-store.js', './auth-client.js');
 
-const CACHE_NAME = 'breeding-okayama-pwa-v6-autosync';
+const CACHE_NAME = 'breeding-okayama-pwa-v7-background-auth';
 const BASE_PATH = '/hanshoku-kanri-okayama/';
 const APP_SHELL = [
   '', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
-  'breeding.css', 'pwa.css', 'pwa-config.js', 'sync-store.js', 'pwa-runtime.js',
+  'breeding.css', 'pwa.css', 'pwa-config.js', 'sync-store.js', 'auth-client.js', 'pwa-runtime.js',
   'pwa-hooks.js', 'js_snapshot.js', 'js_offline.js', 'js_app.js', 'js_breeding.js', 'js_postmating.js',
   'js_reheatcheck.js', 'js_pregcheck.js', 'js_farrowing.js', 'js_weaning.js',
   'js_sow.js', 'js_pentask.js'
@@ -78,6 +78,21 @@ async function backendCall(method, args, token, timeoutMs) {
 }
 
 var backgroundSyncRunning = null;
+async function backgroundCredentials() {
+  if (self.PwaSyncStore.getCredentials) return self.PwaSyncStore.getCredentials();
+  return { token: await self.PwaSyncStore.getToken(), refreshToken: '', updatedAt: 0 };
+}
+
+async function renewBackgroundCredentials(credentials) {
+  var result = await self.PwaAuthTransport.renew(self.OKAYAMA_APP_CONFIG.backendUrl, credentials);
+  var saved = await self.PwaSyncStore.saveCredentials({
+    token: result.token, refreshToken: result.refreshToken,
+    updatedAt: Math.max(Date.now(), Number(credentials.updatedAt || 0) + 1)
+  }, credentials.token);
+  await notifyClients('pwa-sync-renewed');
+  return saved;
+}
+
 function saveBackgroundOperation(op) {
   var expectedUpdatedAt = Number(op.updatedAt || 0);
   op.updatedAt = Math.max(Date.now(), Number(op.updatedAt || 0) + 1);
@@ -95,10 +110,21 @@ async function runBackgroundSync() {
   operations = operations.filter(function(op) { return op.state !== 'failed'; });
   if (!operations.length) return;
   operations.sort(function(a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)); });
-  var token = await self.PwaSyncStore.getToken();
-  var probe = await backendCall('ping', [], token, Number(self.OKAYAMA_APP_CONFIG.pingTimeoutMs) || 3500);
+  var credentials = await backgroundCredentials();
+  var token = credentials.token;
+  var probe = await backendCall('ping', [], token, Number(self.OKAYAMA_APP_CONFIG.backgroundPingTimeoutMs) || 10000);
   if (!probe.ok || !probe.result || probe.result.status === 'server' || !probe.result.reachable) throw new Error('疎通確認を再試行します');
-  if (!probe.result.authenticated) {
+  var authenticated = probe.result.authenticated;
+  if ((!authenticated && credentials.refreshToken) ||
+      (authenticated && probe.result.protocolVersion >= 3 && !credentials.refreshToken)) {
+    try {
+      credentials = await renewBackgroundCredentials(credentials); token = credentials.token; authenticated = true;
+    } catch (error) {
+      if (!error.authRequired) throw error; // A temporary renewal failure must keep the browser's retry alive.
+      authenticated = false;
+    }
+  }
+  if (!authenticated) {
     for (var a = 0; a < operations.length; a++) {
       operations[a].state = 'auth';
       operations[a].error = '再ログイン後に自動送信します';
@@ -108,6 +134,7 @@ async function runBackgroundSync() {
     await notifyClients('pwa-sync-auth');
     return;
   }
+  var renewedForOperation = {};
   for (var i = 0; i < operations.length; i++) {
     var op = operations[i];
     // A foreground tab may have completed this record since getOperations().
@@ -119,7 +146,7 @@ async function runBackgroundSync() {
     try {
       // Always reload the token: a foreground login may have renewed it.
       token = await self.PwaSyncStore.getToken();
-      response = await backendCall('executeQueuedOperation', [{ id: op.id, type: op.type, args: op.args, createdAt: op.createdAt }], token, Number(self.OKAYAMA_APP_CONFIG.requestTimeoutMs) || 15000);
+      response = await backendCall('executeQueuedOperation', [{ id: op.id, type: op.type, args: op.args, createdAt: op.createdAt }], token, Number(self.OKAYAMA_APP_CONFIG.backgroundRequestTimeoutMs) || 30000);
     } catch (error) {
       op.state = 'pending'; op.errorCategory = 'network'; op.error = '通信待ちです';
       await saveBackgroundOperation(op);
@@ -134,6 +161,13 @@ async function runBackgroundSync() {
     op.error = result.error || response.error || '保存できませんでした';
     if (response.authRequired || result.authRequired || result.category === 'auth' || result.errorKind === 'auth') {
       if (token !== await self.PwaSyncStore.getToken()) { i--; continue; }
+      credentials = await backgroundCredentials();
+      if (credentials.refreshToken && !renewedForOperation[op.id]) {
+        try {
+          await renewBackgroundCredentials(credentials);
+          renewedForOperation[op.id] = true; i--; continue;
+        } catch (error) { if (!error.authRequired) throw error; }
+      }
       op.state = 'auth'; op.errorCategory = 'auth';
       await saveBackgroundOperation(op);
       await notifyClients('pwa-sync-auth');

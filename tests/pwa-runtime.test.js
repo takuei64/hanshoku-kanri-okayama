@@ -153,28 +153,35 @@ test('first preparation cannot report success when the shared snapshot writer fa
   assert.ok(!toasts.includes('オフライン準備が完了しました'));
 });
 
-function worker(operations, respond) {
+function worker(operations, respond, options = {}) {
   const handlers = {}, records = new Map(operations.map(op => [op.id, structuredClone(op)])), acks = new Set(), calls = [], messages = [];
+  let credentials = { token: 'fixture-token', refreshToken: '', updatedAt: 0, ...options.credentials };
   const c = vm.createContext({ URL, Promise, Date, AbortController, setTimeout, clearTimeout, importScripts() {},
-    fetch: async url => {
-      const parsed = new URL(url), method = parsed.searchParams.get('method'), payload = JSON.parse(parsed.searchParams.get('payload'));
-      calls.push({ method, payload, transport: parsed.searchParams.get('transport') });
-      const body = method === 'ping' ? { ok: true, result: { reachable: true, authenticated: true, status: 'online' } } : await respond(payload[0]);
+    fetch: async (url, init = {}) => {
+      const parsed = new URL(url), posted = init.body ? JSON.parse(init.body) : null;
+      const method = posted ? 'renewAuthToken' : parsed.searchParams.get('method');
+      const payload = posted ? [posted.refreshToken] : JSON.parse(parsed.searchParams.get('payload'));
+      calls.push({ method, payload, token: posted ? posted.token : parsed.searchParams.get('token'), transport: posted ? 'json' : parsed.searchParams.get('transport') });
+      const body = method === 'ping' ? { ok: true, result: options.ping ? options.ping(credentials) : { reachable: true, authenticated: true, status: 'online' } }
+        : method === 'renewAuthToken' ? await options.renew(payload[0]) : await respond(payload[0], parsed.searchParams.get('token'));
       return { ok: true, json: async () => body };
     },
     self: { OKAYAMA_APP_CONFIG: { backendUrl: 'https://script.google.com/macros/s/fixture/exec' },
       addEventListener(name, handler) { handlers[name] = handler; },
       clients: { matchAll: async () => [{ postMessage(message) { messages.push(message); } }] },
       PwaSyncStore: {
-        getOperations: async () => structuredClone([...records.values()]), getToken: async () => 'fixture-token',
+        getOperations: async () => structuredClone([...records.values()]), getToken: async () => credentials.token,
+        getCredentials: async () => ({ ...credentials }),
+        saveCredentials: async (value, expected) => { if (expected === undefined || expected === credentials.token) credentials = { ...value }; return { ...credentials }; },
         consumeAcknowledgements: async () => [...acks],
         putOperation: async op => { if (!acks.has(op.id)) records.set(op.id, structuredClone(op)); },
         acknowledge: async id => { acks.add(id); records.delete(id); }
       }
     }
   });
+  vm.runInContext(fs.readFileSync(path.join(root, 'auth-client.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(root, 'sw.js'), 'utf8'), c);
-  return { c, records, acks, calls, messages, handlers };
+  return { c, records, acks, calls, messages, handlers, getCredentials: () => credentials };
 }
 
 const queued = id => ({ id, type: 'recordBTValue', args: ['fixture-only', '2026-10-09', 38.5], createdAt: '2026-10-09T00:00:00Z', state: 'pending' });
@@ -221,4 +228,75 @@ test('background auth errors preserve records for login instead of acknowledging
   await c.syncPendingOperations();
   assert.equal(records.get('needs-auth').state, 'auth');
   assert.equal(acks.size, 0);
+});
+
+test('closed-page worker renews expired access and sends using the same operation ID without login', async () => {
+  const h = worker([queued('offline-expired')], async (_op, token) => {
+    assert.equal(token, 'renewed-access'); return { ok: true, result: { success: true } };
+  }, {
+    credentials: { token: 'expired-access', refreshToken: 'device-credential' },
+    ping: () => ({ reachable: true, authenticated: false, status: 'auth', protocolVersion: 3 }),
+    renew: async value => { assert.equal(value, 'device-credential'); return { ok: true, result: { token: 'renewed-access', refreshToken: value } }; }
+  });
+  h.c.self.clients.matchAll = async () => [];
+  await h.c.syncPendingOperations();
+  assert.equal(h.records.size, 0); assert.ok(h.acks.has('offline-expired'));
+  assert.equal(h.getCredentials().refreshToken, 'device-credential');
+});
+
+test('temporary renewal failures retain the queue and reject sync so the browser can retry', async () => {
+  let attempts = 0;
+  const h = worker([queued('renewal-outage')], async () => ({ ok: true, result: { success: true } }), {
+    credentials: { token: 'expired-access', refreshToken: 'device-credential' },
+    ping: () => ({ reachable: true, authenticated: false, status: 'auth' }),
+    renew: async value => { if (++attempts === 1) throw new Error('Temporary outage'); return { ok: true, result: { token: 'renewed-access', refreshToken: value } }; }
+  });
+  await assert.rejects(h.c.syncPendingOperations());
+  assert.equal(h.records.get('renewal-outage').state, 'pending'); assert.equal(h.acks.size, 0);
+  await h.c.syncPendingOperations(); assert.ok(h.acks.has('renewal-outage'));
+});
+
+test('revoked device credential remains auth-waiting without deleting the unsent measurement', async () => {
+  const h = worker([queued('revoked-device')], async () => assert.fail('must not write'), {
+    credentials: { refreshToken: 'revoked-credential' },
+    ping: () => ({ reachable: true, authenticated: false, status: 'auth' }),
+    renew: async () => ({ ok: false, authRequired: true })
+  });
+  await h.c.syncPendingOperations();
+  assert.equal(h.records.get('revoked-device').state, 'auth'); assert.equal(h.acks.size, 0);
+});
+
+test('an access expiry during submission renews once and resends the original operation ID', async () => {
+  const h = worker([queued('expires-during-send')], async (_op, token) => token === 'fixture-token'
+    ? { ok: false, authRequired: true } : { ok: true, result: { success: true } }, {
+    credentials: { refreshToken: 'device-credential' },
+    renew: async value => ({ ok: true, result: { token: 'renewed-access', refreshToken: value } })
+  });
+  await h.c.syncPendingOperations();
+  assert.ok(h.acks.has('expires-during-send'));
+  assert.deepEqual(h.calls.filter(call => call.method === 'executeQueuedOperation').map(call => call.payload[0].id), ['expires-during-send', 'expires-during-send']);
+});
+
+test('foreground silently renews expired access while preserving offline data', async () => {
+  const h = runtime({ token: 'expired-access' });
+  h.storage.set('hanshoku-kanri-okayama-v1:refresh-token', 'device-credential');
+  let renewalCredentials;
+  h.c.PwaAuthTransport = { renew: async (_url, credentials) => {
+    renewalCredentials = credentials; return { token: 'renewed-access', refreshToken: 'device-credential' };
+  } };
+  const pending = h.c.PwaNetwork.check(true);
+  h.reply({ reachable: true, authenticated: false, status: 'auth', protocolVersion: 3 });
+  assert.equal((await pending).state, 'online');
+  assert.equal(renewalCredentials.refreshToken, 'device-credential');
+  assert.equal(h.c.App.authToken, 'renewed-access');
+  assert.equal(h.c.PwaStore.hasSnapshot(), true);
+});
+
+test('opening a stale page adopts a worker-renewed session instead of overwriting it', async () => {
+  const h = runtime({ token: 'expired-access' });
+  h.c.PwaSyncStore = { getCredentials: async () => ({ token: 'worker-renewed', refreshToken: 'device-credential', updatedAt: Date.now() }),
+    saveCredentials: async () => assert.fail('must not overwrite a newer worker credential') };
+  await h.c.PwaAuth.restoreCredentials();
+  assert.equal(h.c.PwaAuth.loadToken(), 'worker-renewed');
+  assert.equal(h.c.PwaAuth.loadCredentials().refreshToken, 'device-credential');
 });

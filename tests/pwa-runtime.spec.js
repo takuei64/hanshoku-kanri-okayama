@@ -301,7 +301,7 @@ test('Service Worker更新は対象アプリの旧キャッシュだけを消し
   await page.goto(appUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
   const result = await page.evaluate(async namespace => {
-    const cache = await caches.open('breeding-okayama-pwa-v6-autosync');
+    const cache = await caches.open('breeding-okayama-pwa-v7-background-auth');
     return { names: await caches.keys(), assets: (await cache.keys()).map(request => new URL(request.url).pathname),
       token: localStorage.getItem(namespace + ':auth-token'), snapshot: JSON.parse(localStorage.getItem(namespace + ':data-snapshot')), queue: OfflineSync.loadQueue() };
   }, namespace);

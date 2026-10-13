@@ -100,3 +100,27 @@ test('mutation revision changes even when an input was enqueued and fully draine
   const h=setup(), before=h.sync.mutationRevision(); h.sync.enqueue('recordBTValue',['900',39,'2026-10-09']); await h.tick();
   assert.equal(h.sync.queue.length,0); assert.notEqual(h.sync.mutationRevision(),before);
 });
+
+test('input completion waits for durable worker storage and sync registration, and double taps reserve one record', async () => {
+  const h = setup(); h.setNetwork('offline');
+  let commit, register, registrations = 0, completed = false;
+  h.context.PwaSyncStore = { putOperation: () => new Promise(resolve => { commit = resolve; }) };
+  h.context.PwaBackgroundSync = { register: () => { registrations++; return new Promise(resolve => { register = resolve; }); } };
+  const first = h.sync.enqueueDurably('recordBTValue', ['900', 29, '2026-10-13']);
+  const second = h.sync.enqueueDurably('recordBTValue', ['900', 29, '2026-10-13']);
+  assert.equal(first, second);
+  first.then(() => { completed = true; });
+  await settle(); assert.equal(completed, false); assert.equal(registrations, 0);
+  commit(true); await settle(); assert.equal(completed, false); assert.equal(registrations, 1);
+  register(true); const id = await first;
+  assert.equal(completed, true); assert.equal(h.sync.loadQueue().length, 1); assert.equal(h.sync.loadQueue()[0].id, id);
+  assert.ok(h.storage.getItem(h.sync.opKey(id)), 'offline record survives closing the page');
+});
+
+test('unavailable background storage preserves the local record and original operation ID', async () => {
+  const h = setup(); h.setNetwork('offline');
+  h.context.PwaSyncStore = { putOperation: () => Promise.reject(new Error('IndexedDB blocked')) };
+  const id = await h.sync.enqueueDurably('recordBTValue', ['900', 29, '2026-10-13']);
+  assert.equal(h.sync.loadQueue()[0].id, id);
+  assert.equal(h.sync.loadQueue()[0].state, 'pending');
+});

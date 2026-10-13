@@ -61,7 +61,7 @@ var Farrowing = {
     App.showModal('farrow-record-modal');
   },
 
-  confirmRecord: function() {
+  confirmRecord: async function() {
     var sowNo = Farrowing.recordSowNo;
     var dateStr = document.getElementById('farrow-record-date').value;
     var total = parseInt(document.getElementById('farrow-record-total').value) || 0;
@@ -78,7 +78,7 @@ var Farrowing = {
       '死産数: ' + still
     )) return;
 
-    if (!OfflineSync.enqueue('recordFarrowing', [sowNo, dateStr, total, still])) return;
+    if (!await OfflineSync.enqueueDurably('recordFarrowing', [sowNo, dateStr, total, still])) return;
     App.hideModal('farrow-record-modal');
     App.toast('分娩を記録しました');
   },
@@ -94,7 +94,7 @@ var Farrowing = {
     if (Farrowing.accidentFormOpen) App.setDateDefault('accident-date');
   },
 
-  submitAccident: function() {
+  submitAccident: async function() {
     var sowNo = document.getElementById('accident-sow').value.trim();
     var dateStr = document.getElementById('accident-date').value;
     var count = parseInt(document.getElementById('accident-count').value) || 0;
@@ -102,7 +102,7 @@ var Farrowing = {
     if (!sowNo) { App.toast('母豚Noを入力してください'); return; }
     if (count <= 0) { App.toast('頭数を入力してください'); return; }
 
-    if (!OfflineSync.enqueue('recordNursingAccident', [sowNo, dateStr, count], { applyLocal: function() {
+    if (!await OfflineSync.enqueueDurably('recordNursingAccident', [sowNo, dateStr, count], { applyLocal: function() {
       Farrowing.accidentList.unshift({ sowNo: sowNo, date: dateStr, count: count });
       Farrowing.renderAccidents();
     } })) return;
@@ -125,14 +125,14 @@ var Farrowing = {
     container.innerHTML = html;
   },
 
-  confirmMove: function() {
+  confirmMove: async function() {
     var sowNo = Farrowing.selectedSow;
     var penNo = document.getElementById('farrow-move-pen').value.trim();
     var dateStr = document.getElementById('farrow-move-date').value;
     if (!penNo) { App.toast('移動先ペンNoを入力してください'); return; }
     if (!dateStr) { App.toast('移動日を入力してください'); return; }
 
-    if (!OfflineSync.enqueue('recordMovement', [sowNo, penNo, dateStr], {
+    if (!await OfflineSync.enqueueDurably('recordMovement', [sowNo, penNo, dateStr], {
       applyLocal: function() { SowLocation.applyMovementLocal(sowNo, penNo, dateStr, '分娩舎'); }
     })) return;
     App.hideModal('farrow-move-modal');

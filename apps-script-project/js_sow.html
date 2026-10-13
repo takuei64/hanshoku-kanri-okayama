@@ -150,11 +150,11 @@ var SowLocation = {
     SowLocation.openDeathModal(SowLocation.actionSowNo);
   },
 
-  actionRetire: function() {
+  actionRetire: async function() {
     App.hideModal('loc-action-sheet');
     var sowNo = SowLocation.actionSowNo;
     if (!confirm('No.' + sowNo + ' を廃用にしますか？')) return;
-    if (!OfflineSync.enqueue('recordStatusChange', [sowNo, '廃用', App.today()], {
+    if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, '廃用', App.today()], {
       applyLocal: function() { SowLocation.removeSowLocal(sowNo); }
     })) return;
     App.toast('廃用を記録しました');
@@ -235,14 +235,14 @@ var SowLocation = {
     App.showModal('death-modal');
   },
 
-  submitDeath: function() {
+  submitDeath: async function() {
     var sowNo = SowLocation.actionSowNo;
     var dateStr = document.getElementById('death-date').value;
     var count = parseInt(document.getElementById('death-count').value) || 0;
 
     if (count <= 0) { App.toast('頭数を入力してください'); return; }
 
-    if (!OfflineSync.enqueue('recordNursingAccident', [sowNo, dateStr, count], {
+    if (!await OfflineSync.enqueueDurably('recordNursingAccident', [sowNo, dateStr, count], {
       applyLocal: function() { Farrowing.accidentList.unshift({ sowNo: sowNo, date: dateStr, count: count }); }
     })) return;
     App.hideModal('death-modal');
@@ -257,14 +257,14 @@ var SowLocation = {
     App.showModal('loc-move-modal');
   },
 
-  submitMove: function() {
+  submitMove: async function() {
     var penNo = document.getElementById('loc-move-pen').value.trim();
     var dateStr = document.getElementById('loc-move-date').value;
     if (!penNo) { App.toast('ペンNoを入力してください'); return; }
     if (!dateStr) { App.toast('移動日を入力してください'); return; }
 
     var sowNo = SowLocation.moveSowNo;
-    if (!OfflineSync.enqueue('recordMovement', [sowNo, penNo, dateStr], {
+    if (!await OfflineSync.enqueueDurably('recordMovement', [sowNo, penNo, dateStr], {
       applyLocal: function() { SowLocation.applyMovementLocal(sowNo, penNo, dateStr); }
     })) return;
     App.hideModal('loc-move-modal');
@@ -455,7 +455,7 @@ var SowCard = {
     return record.date;
   },
 
-  submitEdit: function() {
+  submitEdit: async function() {
     var data = SowCard.currentData;
     var original = SowCard.editOriginal;
     if (!data || !original || SowCard.editIndex < 0) return;
@@ -518,7 +518,7 @@ var SowCard = {
       '変更後: ' + SowCard.editSummary(updated)
     )) return;
 
-    if (!OfflineSync.enqueue(operationType, operationArgs, {
+    if (!await OfflineSync.enqueueDurably(operationType, operationArgs, {
       applyLocal: function() {
         data.timeline[SowCard.editIndex] = updated;
         data.timeline.sort(function(a, b) { return (a.date || '').localeCompare(b.date || ''); });
@@ -569,14 +569,14 @@ var SowCard = {
     if (App.currentPage === 'sowcard') SowCard.render(saved ? SowCard.loadCached(sowNo) : data);
   },
 
-  confirmDelete: function(sowNo, dateStr, penNo, bt, status) {
+  confirmDelete: async function(sowNo, dateStr, penNo, bt, status) {
     var desc = [];
     if (penNo) desc.push('Pen ' + penNo);
     if (bt) desc.push('BT ' + bt);
     if (status) desc.push(status);
     if (!confirm(dateStr + '「' + desc.join(' / ') + '」を削除しますか？')) return;
 
-    if (!OfflineSync.enqueue('deleteBreedingRecord', [sowNo, dateStr, penNo, bt || '', status], {
+    if (!await OfflineSync.enqueueDurably('deleteBreedingRecord', [sowNo, dateStr, penNo, bt || '', status], {
       applyLocal: function() {
         SowCard.removeRecordLocal(sowNo, '繁殖管理', dateStr, { _penNo: penNo, _bt: bt, _status: status });
         if (bt !== '' && bt !== null && bt !== undefined) Breeding.removeBTLocal(sowNo, dateStr, bt);
@@ -586,27 +586,27 @@ var SowCard = {
     App.toast('削除を記録しました');
   },
 
-  confirmDeleteMating: function(sowNo, dateStr) {
+  confirmDeleteMating: async function(sowNo, dateStr) {
     if (!confirm(dateStr + ' の種付記録を削除しますか？')) return;
-    if (!OfflineSync.enqueue('deleteMatingRecord', [sowNo, dateStr], {
+    if (!await OfflineSync.enqueueDurably('deleteMatingRecord', [sowNo, dateStr], {
       applyLocal: function() { SowCard.removeRecordLocal(sowNo, '種付', dateStr, {}); },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     })) return;
     App.toast('種付記録の削除を受け付けました');
   },
 
-  confirmDeleteFarrowing: function(sowNo, dateStr, total, still) {
+  confirmDeleteFarrowing: async function(sowNo, dateStr, total, still) {
     if (!confirm(dateStr + ' の分娩記録を削除しますか？')) return;
-    if (!OfflineSync.enqueue('deleteFarrowingRecord', [sowNo, dateStr, total, still], {
+    if (!await OfflineSync.enqueueDurably('deleteFarrowingRecord', [sowNo, dateStr, total, still], {
       applyLocal: function() { SowCard.removeRecordLocal(sowNo, '分娩', dateStr, { _total: total, _still: still }); },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     })) return;
     App.toast('分娩記録の削除を受け付けました');
   },
 
-  confirmDeleteWeaning: function(sowNo, dateStr, weaned, deaths) {
+  confirmDeleteWeaning: async function(sowNo, dateStr, weaned, deaths) {
     if (!confirm(dateStr + ' の離乳記録を削除しますか？')) return;
-    if (!OfflineSync.enqueue('deleteWeaningRecord', [sowNo, dateStr, weaned, deaths], {
+    if (!await OfflineSync.enqueueDurably('deleteWeaningRecord', [sowNo, dateStr, weaned, deaths], {
       applyLocal: function() { SowCard.removeRecordLocal(sowNo, '離乳', dateStr, { _weaned: weaned, _deaths: deaths }); },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     })) return;
@@ -625,12 +625,12 @@ var Mating = {
     App.showModal('mating-modal');
   },
 
-  submit: function() {
+  submit: async function() {
     var sowNo = Mating.sowNo;
     var dateStr = document.getElementById('mating-date').value;
     if (!sowNo) return;
 
-    if (!OfflineSync.enqueue('recordMating', [sowNo, dateStr], {
+    if (!await OfflineSync.enqueueDurably('recordMating', [sowNo, dateStr], {
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     })) return;
     App.hideModal('mating-modal');

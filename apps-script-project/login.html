@@ -90,14 +90,14 @@
     // いない場合は従来通りトップページを遷移させる。
     // Googleの警告バナーはトップレベル表示のときだけ出るため、
     // ラッパー内では iframe の src 差し替えで遷移する必要がある。
-    function navigateToApp(url) {
+    function navigateToApp(url, refreshToken) {
       var acked = false;
       function onAck(e) {
         if (e.data && e.data.type === 'breeding-wrapper-ack') acked = true;
       }
       window.addEventListener('message', onAck);
       try {
-        window.top.postMessage({ type: 'breeding-navigate', url: url }, '*');
+        window.top.postMessage({ type: 'breeding-navigate', url: url, refreshToken: refreshToken || '' }, 'https://takuei64.github.io');
       } catch (err) {}
       setTimeout(function() {
         window.removeEventListener('message', onAck);
@@ -117,7 +117,7 @@
           localStorage.setItem('hanshoku-kanri-okayama-v1:auth-token', res.token);
           var url = new URL(appUrl);
           url.searchParams.set('token', res.token);
-          navigateToApp(url.toString());
+          navigateToApp(url.toString(), res.refreshToken);
         })
         .withFailureHandler(function(err) {
           button.disabled = false;

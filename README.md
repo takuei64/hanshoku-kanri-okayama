@@ -13,6 +13,12 @@
 
 パスワードはリポジトリへ保存せず、Apps ScriptのScript Propertiesにある `BREEDING_APP_PASSWORD` で管理します。
 
+Android Chrome向けのv7では、入力完了前にIndexedDBへの複製とBackground Syncの送信予約を待ちます。ネットワークへの送信を待たないため、圏外での入力を維持します。
+
+初回ログインで端末用の更新認証を発行し、6時間のアクセス認証が切れても画面側とService Workerが自動更新します。更新認証は最終更新から90日間有効で、端末にはアプリ専用領域へ、サーバーにはハッシュのみを保存します。パスワード変更、または該当する `auth_device_` プロパティの削除で失効します。認証情報は更新APIのPOST本文で送り、URLへ載せません。旧版の有効なログインは自動移行できますが、移行前に期限切れになった端末は一度ログインが必要です。
+
+公開APIの確認は `node scripts/check-deployment.cjs`。背景同期の実行時刻や再試行回数はChrome・Androidが管理し、強制停止・省電力制限などを越える保証はしません。修正内容と検証範囲は `docs/offline-autosync-report.md` の2026年10月13日追記を参照してください。
+
 ## データ
 
 - 繁殖舎PEN: `1`～`58`

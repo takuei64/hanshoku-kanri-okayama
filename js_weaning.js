@@ -54,7 +54,7 @@ var Weaning = {
     App.showModal('weaning-modal');
   },
 
-  submit: function() {
+  submit: async function() {
     var sowNo = Weaning.selectedSow;
     var dateStr = document.getElementById('weaning-date').value;
     var countText = document.getElementById('weaning-count').value.trim();
@@ -72,7 +72,7 @@ var Weaning = {
       return;
     }
 
-    if (!OfflineSync.enqueue('recordWeaning', [sowNo, dateStr, weanedCount, targetPen], { applyLocal: function() {
+    if (!await OfflineSync.enqueueDurably('recordWeaning', [sowNo, dateStr, weanedCount, targetPen], { applyLocal: function() {
       Weaning.applyLocal(sowNo, targetPen, dateStr);
       Weaning.render();
     } })) return;

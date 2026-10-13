@@ -35,7 +35,7 @@ var PregCheck = {
     container.innerHTML = html;
   },
 
-  confirm: function(sowNo, status) {
+  confirm: async function(sowNo, status) {
     var pregRow = null;
     for (var i = 0; i < PregCheck.list.length; i++) {
       if (String(PregCheck.list[i].sowNo) === String(sowNo)) {
@@ -45,7 +45,7 @@ var PregCheck = {
     }
 
     var dateStr = App.today();
-    if (!OfflineSync.enqueue('recordStatusChange', [sowNo, status, dateStr], { applyLocal: function() {
+    if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, status, dateStr], { applyLocal: function() {
     // ローカルで除去
     PregCheck.list = PregCheck.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
     setTimeout(function() { PregCheck.render(); }, 500);

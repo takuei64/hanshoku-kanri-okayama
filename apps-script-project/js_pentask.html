@@ -159,7 +159,7 @@ var PenTask = {
     App.showModal('pentask-modal');
   },
 
-  submit: function() {
+  submit: async function() {
     var penNo = PenTask.selectedPen;
     var dateStr = document.getElementById('pentask-date').value;
     var checks = document.querySelectorAll('input[name="pentask-type"]:checked');
@@ -167,7 +167,7 @@ var PenTask = {
     for (var i = 0; i < checks.length; i++) types.push(checks[i].value);
     if (types.length === 0) { App.toast('作業を1つ以上選択してください'); return; }
 
-    if (!OfflineSync.enqueue('recordPenTasks', [penNo, types, dateStr], { applyLocal: function() {
+    if (!await OfflineSync.enqueueDurably('recordPenTasks', [penNo, types, dateStr], { applyLocal: function() {
       for (var p = 0; p < PenTask.list.length; p++) {
       if (String(PenTask.list[p].penNo) !== String(penNo)) continue;
       for (var j = 0; j < types.length; j++) {
@@ -182,10 +182,10 @@ var PenTask = {
     App.toast(types.length + '件記録しました');
   },
 
-  undo: function(type, dateStr) {
+  undo: async function(type, dateStr) {
     var penNo = PenTask.selectedPen;
     if (!confirm(type + ' (' + dateStr + ') を取り消しますか？')) return;
-    if (!OfflineSync.enqueue('deletePenTask', [penNo, type, dateStr], { applyLocal: function() {
+    if (!await OfflineSync.enqueueDurably('deletePenTask', [penNo, type, dateStr], { applyLocal: function() {
       for (var i = 0; i < PenTask.list.length; i++) {
       if (String(PenTask.list[i].penNo) !== String(penNo)) continue;
       var t = PenTask.list[i].tasks[type];

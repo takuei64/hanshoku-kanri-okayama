@@ -33,6 +33,17 @@ function include(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
 }
 
+/** Device renewal uses a body-only POST, independently of an expired access session. */
+function doPost(e) {
+  var credentials;
+  try { credentials = JSON.parse(String(e && e.postData && e.postData.contents || '')); }
+  catch (error) { return createPwaOutput_({ ok: false, retryable: false, error: '送信内容が不正です' }, 'json'); }
+  return handlePwaJsonp_({ parameter: {
+    method: 'renewAuthToken', requestId: 'device-renewal', transport: 'json',
+    payload: JSON.stringify([credentials && credentials.refreshToken || ''])
+  } }, String(credentials && credentials.token || ''));
+}
+
 /** 固定名JSONPによる、PWA専用の限定ブリッジ。 */
 function handlePwaJsonp_(e, token) {
   var requestId = String((e && e.parameter && e.parameter.requestId) || '');
@@ -68,6 +79,11 @@ function handlePwaJsonp_(e, token) {
   try {
     if (method === 'ping' && args.length === 0) {
       response.result = ping(token);
+      response.ok = true;
+      return output();
+    }
+    if (method === 'renewAuthToken' && args.length === 1) {
+      response.result = renewAuthToken(args[0], token);
       response.ok = true;
       return output();
     }

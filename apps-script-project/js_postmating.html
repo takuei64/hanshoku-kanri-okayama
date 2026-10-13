@@ -32,8 +32,8 @@ var PostMating = {
     PostMating.render();
   },
 
-  confirmDone: function(sowNo) {
-    if (!OfflineSync.enqueue('recordStatusChange', [sowNo, '種付後測定終了', App.today()], {
+  confirmDone: async function(sowNo) {
+    if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, '種付後測定終了', App.today()], {
       applyLocal: function() { PostMating.removeLocal(sowNo); }
     })) return;
     App.toast('測定終了 No.' + sowNo);
