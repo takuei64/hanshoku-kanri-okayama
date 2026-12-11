@@ -68,11 +68,11 @@ test('初期同期後は圏外再起動とBT削除キュー保持ができる', 
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cacheResult = await page.evaluate(async () => {
     const names = await caches.keys();
-    const cache = await caches.open('breeding-okayama-pwa-v10-input-integrity');
+    const cache = await caches.open('breeding-okayama-pwa-v11-task-master');
     const keys = await cache.keys();
     return { names, urls: keys.map(item => new URL(item.url).pathname) };
   });
-  expect(cacheResult.names).toContain('breeding-okayama-pwa-v10-input-integrity');
+  expect(cacheResult.names).toContain('breeding-okayama-pwa-v11-task-master');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/index.html');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/pwa-runtime.js');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/icon-512.png');

@@ -32,6 +32,13 @@ var App = {
     });
     document.addEventListener('click', App.prepareActionTap, true);
     document.addEventListener('touchend', App.prepareActionTap, true);
+    function refreshVisibleTaskMaster() {
+      var modal = document.getElementById('pentask-modal');
+      if (App.currentPage === 'pentask' || (modal && modal.classList.contains('active'))) PenTask.refreshMaster(true);
+    }
+    window.addEventListener('online', refreshVisibleTaskMaster);
+    window.addEventListener('focus', refreshVisibleTaskMaster);
+    document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'visible') refreshVisibleTaskMaster(); });
     var data = __initialData || {};
     var masterReadOnly = typeof data.sowMasterReadOnly === 'boolean' ? data.sowMasterReadOnly : null;
     // Pending local inputs take priority over server-rendered initial data.
@@ -78,7 +85,7 @@ var App = {
     }
     if (page === 'weaning') Weaning.render();
     if (page === 'location') SowLocation.render();
-    if (page === 'pentask') PenTask.render();
+    if (page === 'pentask') { PenTask.render(); PenTask.refreshMaster(false); }
     if (page === 'sowcard' && opts && opts.sowNo) SowCard.search(opts.sowNo);
   },
 
@@ -107,9 +114,7 @@ var App = {
     PenTask.list = data.penTaskList || [];
     App.penList = data.penList || [];
     if (data.penTaskConfig) {
-      PenTask.farrowingTaskTypes = data.penTaskConfig.farrowingTypes || [];
-      PenTask.breedingTaskTypes = data.penTaskConfig.breedingTypes || [];
-      PenTask.dueDays = data.penTaskConfig.days || {};
+      PenTask.setMaster(data.penTaskConfig);
     }
     if (data.sowCards && typeof SowCard !== 'undefined' && SowCard.saveCached) {
       App.cardSaveFailed = false;

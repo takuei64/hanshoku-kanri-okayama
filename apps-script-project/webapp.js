@@ -98,6 +98,8 @@ function handlePwaJsonp_(e, token) {
       response.result = getMatingLotReport(token);
     } else if (method === 'getSemenMakers' && args.length === 0) {
       response.result = getSemenMakers(token);
+    } else if (method === 'getPenTaskMaster' && args.length === 0) {
+      response.result = getPenTaskMaster(token);
     } else if (method === 'getSowHistoryBundle' && args.length === 0) {
       response.result = getSowHistoryBundle(token);
     } else if (method === 'warmSowHistory' && args.length === 0) {

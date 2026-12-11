@@ -9,6 +9,33 @@
 
 var PEN_TASK_MASTER_SHEET = '作業マスタ';
 
+/** 作業マスターだけを最新のシートから読む。未送信記録や実施日は変更しない。 */
+function getPenTaskMaster(authToken) {
+  requireAuth_(authToken);
+  var config = getPenTaskConfig_(getSpreadsheet());
+  return { farrowingTypes: config.farrowingTypes, breedingTypes: config.breedingTypes, days: config.days };
+}
+
+/** 初期一覧のキャッシュが有効でも、シートで更新した作業設定はすぐ反映する。 */
+function attachFreshPenTaskMaster_(data) {
+  var config = getPenTaskConfig_(getSpreadsheet());
+  data.penTaskConfig = { farrowingTypes: config.farrowingTypes, breedingTypes: config.breedingTypes, days: config.days };
+  (data.penTaskList || []).forEach(function(pen) {
+    var types = pen.areaType === 'breeding' ? config.breedingTypes : config.farrowingTypes;
+    var taskMap = {}, oldTasks = pen.tasks || {};
+    var penKey = String(pen.penNo);
+    taskMap[penKey] = {};
+    Object.keys(oldTasks).forEach(function(type) { taskMap[penKey][type] = oldTasks[type].date || ''; });
+    pen.taskTypes = types.slice();
+    // 無効化で実施日を捨てず、再有効化したときに戻せるよう履歴は保つ。
+    var activeTasks = buildPenTaskStates_(taskMap, penKey, pen.startDate || '', pen.ageDays, types, config.days);
+    pen.tasks = {};
+    Object.keys(oldTasks).forEach(function(type) { pen.tasks[type] = oldTasks[type]; });
+    Object.keys(activeTasks).forEach(function(type) { pen.tasks[type] = activeTasks[type]; });
+  });
+  return data;
+}
+
 /** 岡山農場固有の作業種別をシートから取得する。 */
 function getPenTaskConfig_(ss) {
   var config = { farrowingTypes: [], breedingTypes: [], days: {}, allTypes: {} };
@@ -81,6 +108,12 @@ function getPenTaskMap_(ss) {
  */
 function buildPenTaskStates_(taskMap, penKey, startStr, ageDays, taskTypes, taskDays) {
   var tasks = {};
+  // 無効中の作業も同じ周期の実施日は保持する。表示欄は taskTypes で制限する。
+  var recorded = taskMap[penKey] || {};
+  Object.keys(recorded).forEach(function(type) {
+    var date = recorded[type];
+    if (date && date >= startStr) tasks[type] = { date: date, state: 'done', dueDay: Number(taskDays[type]) || 0 };
+  });
   for (var i = 0; i < taskTypes.length; i++) {
     var type = taskTypes[i];
     var doneDate = (taskMap[penKey] && taskMap[penKey][type]) || '';
