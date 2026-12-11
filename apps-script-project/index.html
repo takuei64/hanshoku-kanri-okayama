@@ -366,14 +366,15 @@
   <div class="modal-content" style="position:relative">
     <button class="modal-close" onclick="App.hideModal('bt-modal')">&times;</button>
     <div class="modal-title">BT値入力 <span id="bt-sow-label"></span></div>
-    <div class="form-row">
-      <div class="form-group" style="flex:1">
-        <label>日付</label>
-        <input type="date" id="bt-date">
-      </div>
-      <div class="form-group" style="flex:1">
-        <label>BT値</label>
+    <div class="form-group">
+      <label for="bt-date">日付</label>
+      <input type="date" id="bt-date">
+    </div>
+    <div class="form-group">
+      <label for="bt-value">BT値</label>
+      <div class="bt-input-row">
         <input type="number" id="bt-value" inputmode="decimal" step="0.1" placeholder="例: 38.5">
+        <button type="button" id="bt-heat-sign" class="bt-heat-toggle" aria-pressed="false" onclick="Breeding.toggleHeatSign()">発情兆候</button>
       </div>
     </div>
     <button class="submit-btn" onclick="Breeding.submitBT()">記録する</button>
@@ -392,7 +393,7 @@
     <div class="semen-block" id="mating-semen-block">
       <div class="semen-help maker-help-row">精液メーカー <button type="button" class="maker-manage-btn" onclick="SemenMaker.openManager()">管理</button></div>
       <div id="mating-maker-chips" class="maker-chips"></div>
-      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜14日前）</div>
+      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜8日前）</div>
       <div id="mating-semen-chips" class="semen-chips"></div>
     </div>
     <button class="submit-btn" onclick="Mating.submit()">記録する</button>
@@ -411,7 +412,7 @@
     <div class="semen-block" id="status-semen-block" hidden>
       <div class="semen-help maker-help-row">精液メーカー <button type="button" class="maker-manage-btn" onclick="SemenMaker.openManager()">管理</button></div>
       <div id="status-maker-chips" class="maker-chips"></div>
-      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜14日前）</div>
+      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜8日前）</div>
       <div id="status-semen-chips" class="semen-chips"></div>
     </div>
     <p id="status-modal-desc" style="font-size:13px;color:var(--text-sub);margin-bottom:16px;text-align:center"></p>

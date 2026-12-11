@@ -22,9 +22,25 @@ var Nursing = {
     if (Nursing.activeSubTab === 'nursing') Nursing.render();
   },
 
+  // 一覧は現在分娩舎にいる未離乳の母豚だけ。履歴・重複登録の判定用に元の list は残す。
+  currentLocation: function(item) {
+    var locations = typeof SowLocation !== 'undefined' && SowLocation.list || [];
+    for (var i = 0; i < locations.length; i++) {
+      if (String(locations[i].sowNo) === String(item.sowNo)) return locations[i];
+    }
+    return item;
+  },
+
+  activeList: function() {
+    return Nursing.list.filter(function(item) {
+      return !item.weaning && Nursing.currentLocation(item).area === '分娩舎';
+    });
+  },
+
   updateSubTabBadge: function() {
     var el = document.getElementById('farrow-subtab-nursing-count');
-    if (el) el.textContent = Nursing.list.length > 0 ? '（' + Nursing.list.length + '）' : '';
+    var count = Nursing.activeList().length;
+    if (el) el.textContent = count > 0 ? '（' + count + '）' : '';
   },
 
   findItem: function(sowNo) {
@@ -143,17 +159,17 @@ var Nursing = {
     if (!container) return;
 
     var query = (document.getElementById('nursing-search') && document.getElementById('nursing-search').value || '').trim();
-    var items = Nursing.list;
+    var items = Nursing.activeList();
     if (query) {
       items = items.filter(function(it) {
-        return String(it.sowNo).indexOf(query) >= 0 || String(it.penNo).indexOf(query) >= 0;
+        return String(it.sowNo).indexOf(query) >= 0 || String(Nursing.currentLocation(it).penNo).indexOf(query) >= 0;
       });
     }
 
     if (items.length === 0) {
       container.innerHTML =
         '<div class="empty-state">' +
-          '<div>哺乳中の母豚がいません（直近45日以内の分娩が対象）</div>' +
+          '<div>' + (query ? '該当する哺乳中の母豚がいません' : '哺乳中の母豚がいません（分娩舎の未離乳・直近45日以内の分娩が対象）') + '</div>' +
         '</div>';
       return;
     }
@@ -174,7 +190,7 @@ var Nursing = {
       html += '<div class="nursing-head">';
       html += '<div class="nursing-head-left" onclick="App.navigateTo(\'sowcard\', { sowNo: \'' + Nursing.esc(it.sowNo) + '\' })">';
       html += '<span class="sow-no">No.' + Nursing.esc(it.sowNo) + '</span>';
-      html += '<span class="nursing-pen">Pen ' + Nursing.esc(it.penNo || '未登録') + '</span>';
+      html += '<span class="nursing-pen">Pen ' + Nursing.esc(Nursing.currentLocation(it).penNo || '未登録') + '</span>';
       html += '</div>';
       html += '<span class="nursing-badge ' + ageBadgeCls + '">' + ageText + '</span>';
       html += '</div>';
@@ -365,7 +381,24 @@ var Nursing = {
   },
 
   // === 21日齢離乳記録モーダル（母豚ステータス非連動） ===
+  recordedWeaning: function(sowNo) {
+    var item = Nursing.findItem(sowNo);
+    if (!item) return null;
+    if (item.weaning) return item.weaning;
+    // 別画面で先に保存された同じ分娩周期の離乳も、開いたままの入力画面から再登録しない。
+    var snapshot = typeof App.readSnapshot === 'function' ? App.readSnapshot() : null;
+    var saved = snapshot && snapshot.nursingList || [];
+    for (var i = 0; i < saved.length; i++) {
+      if (String(saved[i].sowNo) === String(sowNo) && saved[i].farrowDate === item.farrowDate && saved[i].weaning) return saved[i].weaning;
+    }
+    return null;
+  },
+
   openWeaningModal: function(sowNo) {
+    if (Nursing.recordedWeaning(sowNo)) {
+      App.toast('この分娩の離乳は登録済みです。修正は母豚の履歴から行ってください');
+      return;
+    }
     var it = Nursing.findItem(sowNo);
     Nursing.selectedSow = String(sowNo);
     document.getElementById('wean-sow-label').textContent = 'No.' + sowNo;
@@ -393,6 +426,10 @@ var Nursing = {
     var memo = document.getElementById('wean-memo').value.trim();
 
     if (!sowNo) return;
+    if (Nursing.recordedWeaning(sowNo)) {
+      App.toast('この分娩の離乳は登録済みです。修正は母豚の履歴から行ってください');
+      return;
+    }
     if (!dateStr) { App.toast('離乳日を入力してください'); return; }
     if (countVal === '' || !Number.isInteger(weaned) || weaned < 0) {
       App.toast('離乳頭数を入力してください');

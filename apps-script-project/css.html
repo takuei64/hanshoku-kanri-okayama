@@ -160,6 +160,16 @@ body {
   font-size: 11px; background: #f1f3f4; border-radius: 8px;
   padding: 2px 8px; white-space: nowrap;
 }
+.bt-input-row { display: flex; align-items: stretch; gap: 8px; }
+.bt-input-row input { flex: 1; min-width: 0; }
+.bt-heat-toggle {
+  flex: 0 0 auto; min-height: 48px; border: 2px solid #a52b60; border-radius: 8px;
+  padding: 8px 12px; background: #fff; color: #a52b60; font-size: 14px;
+  font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.bt-heat-toggle.selected { background: #a52b60; color: #fff; }
+.bt-heat-toggle:focus-visible { outline: 3px solid #1a73e8; outline-offset: 2px; }
+.bt-heat-mark { color: #a52b60; font-weight: 800; }
 
 /* アクションボタン群 */
 .action-buttons {
@@ -793,5 +803,4 @@ body {
   font-size: 12px; font-weight: 700; padding: 0 12px; cursor: pointer;
   white-space: nowrap; -webkit-tap-highlight-color: transparent;
 }
-
 </style>

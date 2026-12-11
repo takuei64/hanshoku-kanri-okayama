@@ -6,6 +6,7 @@ var Breeding = {
   selectedSow: null,
   pendingAction: null,
   moveFormOpen: false,
+  heatSignSelected: false,
 
   /** 繁殖・種後・再発の3リストをペン番号昇順の1本に統合する
       （ブリードテスタ計測をストール順に一筆書きで回れるようにするため） */
@@ -103,7 +104,7 @@ var Breeding = {
           var b = s.btHistory[j];
           // 今日入力したBT値だけ枠の色を変え、どこまで入力したか一目で分かるようにする
           var todayCls = String(b.date || '') === today ? ' bt-today' : '';
-          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ')">' + (b.date || '').slice(5) + ' ' + b.bt + '</span>';
+          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ')">' + (b.date || '').slice(5) + ' ' + b.bt + Breeding.heatSignHtml(b.heatSign) + '</span>';
         }
         html += '</div>';
       }
@@ -181,12 +182,14 @@ var Breeding = {
   },
 
   /** BT値をローカルのカードに追加表示 */
-  addBTLocal: function(sowNo, bt, dateStr) {
+  addBTLocal: function(sowNo, bt, dateStr, heatSign) {
     sowNo = String(sowNo);
     for (var i = 0; i < Breeding.list.length; i++) {
       if (String(Breeding.list[i].sowNo) === sowNo) {
         if (!Breeding.list[i].btHistory) Breeding.list[i].btHistory = [];
-        Breeding.list[i].btHistory.unshift({ date: dateStr, bt: bt });
+        var entry = { date: dateStr, bt: bt };
+        if (heatSign === true) entry.heatSign = true;
+        Breeding.list[i].btHistory.unshift(entry);
         if (Breeding.list[i].btHistory.length > 7) Breeding.list[i].btHistory.pop();
         break;
       }
@@ -221,10 +224,28 @@ var Breeding = {
   },
 
   // --- BT値入力 ---
+  heatSignHtml: function(selected) {
+    return selected === true ? ' <span class="bt-heat-mark" role="img" aria-label="発情兆候あり" title="発情兆候あり">♥</span>' : '';
+  },
+
+  setHeatSign: function(selected) {
+    Breeding.heatSignSelected = selected === true;
+    var button = document.getElementById('bt-heat-sign');
+    if (button) {
+      button.setAttribute('aria-pressed', Breeding.heatSignSelected ? 'true' : 'false');
+      button.classList.toggle('selected', Breeding.heatSignSelected);
+    }
+  },
+
+  toggleHeatSign: function() {
+    Breeding.setHeatSign(!Breeding.heatSignSelected);
+  },
+
   openBTModal: function(sowNo) {
     Breeding.selectedSow = sowNo;
     document.getElementById('bt-sow-label').textContent = 'No.' + sowNo;
     document.getElementById('bt-value').value = '';
+    Breeding.setHeatSign(false);
     App.setDateDefault('bt-date');
     App.showModal('bt-modal');
   },
@@ -235,13 +256,16 @@ var Breeding = {
     if (isNaN(bt)) { App.toast('BT値を入力してください'); return; }
 
     var sowNo = Breeding.selectedSow;
-    if (!await OfflineSync.enqueueDurably('recordBTValue', [sowNo, bt, dateStr], { applyLocal: function() {
-      Breeding.addBTLocal(sowNo, bt, dateStr);
-      ReheatCheck.addBTLocal(sowNo, bt, dateStr);
-      PostMating.addBTLocal(sowNo, bt, dateStr);
+    var heatSign = Breeding.heatSignSelected;
+    var args = [sowNo, bt, dateStr];
+    if (heatSign) args.push(true);
+    if (!await OfflineSync.enqueueDurably('recordBTValue', args, { applyLocal: function() {
+      Breeding.addBTLocal(sowNo, bt, dateStr, heatSign);
+      ReheatCheck.addBTLocal(sowNo, bt, dateStr, heatSign);
+      PostMating.addBTLocal(sowNo, bt, dateStr, heatSign);
     } })) return;
     App.hideModal('bt-modal');
-    App.toast('BT値を記録しました');
+    App.toast(heatSign ? 'BT値と♥発情兆候を記録しました' : 'BT値を記録しました');
   },
 
   // --- 種付実施（モーダル） ---
@@ -441,9 +465,9 @@ var MatingPlan = {
   }
 };
 
-/** 種付日を0日齢として、当日〜14日前の精液採取日を選ぶ。 */
+/** 新規入力では種付日を0日齢として、当日〜8日前の精液採取日を選ぶ。 */
 var SemenCollection = {
-  MAX_AGE: 14,
+  MAX_AGE: 8,
 
   parseIso: function(iso) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));

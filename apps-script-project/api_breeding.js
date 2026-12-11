@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_master_protection';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_heat_sign';
 var CACHE_KEY_MATING = 'matingMap_v4';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -221,6 +221,37 @@ function parseBtHistory_(value) {
   } catch (e) {
     return [];
   }
+}
+
+/** BTの数値は数値のまま保持し、目視した発情兆候だけを別項目で記録する。 */
+function btHeatSignColumn_(header) {
+  for (var i = 0; i < (header || []).length; i++) {
+    if (String(header[i] || '').trim() === '発情兆候') return i + 1;
+  }
+  return 0;
+}
+
+function isBtHeatSign_(value) {
+  return value === true || String(value || '').trim() === '♥';
+}
+
+function btHistoryEntry_(dateStr, bt, heatSign) {
+  var entry = { date: dateStr, bt: bt };
+  if (isBtHeatSign_(heatSign)) entry.heatSign = true;
+  return entry;
+}
+
+function ensureBtHeatSignColumn_(sheet) {
+  var width = Math.max(sheet.getLastColumn(), 5);
+  var column = btHeatSignColumn_(sheet.getRange(1, 1, 1, width).getValues()[0]);
+  if (column) return column;
+  column = width + 1;
+  markQueuedMutation_();
+  if (typeof sheet.getMaxColumns === 'function' && column > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), column - sheet.getMaxColumns());
+  }
+  sheet.getRange(1, column).setValue('発情兆候');
+  return column;
 }
 
 function getCurrentStatusRows_(ss) {
@@ -491,6 +522,7 @@ function parseBreedingData_(data, penAreaMap) {
   var latestPen = {};
   var latestStatus = {};
   var btMap = {};
+  var heatColumn = btHeatSignColumn_(data[0]);
   var btCutoff = new Date();
   btCutoff.setDate(btCutoff.getDate() - 60);
 
@@ -507,7 +539,7 @@ function parseBreedingData_(data, penAreaMap) {
     }
     if (bt && date >= btCutoff) {
       if (!btMap[sowNo]) btMap[sowNo] = [];
-      btMap[sowNo].push({ date: toDateString(date), bt: bt });
+      btMap[sowNo].push(btHistoryEntry_(toDateString(date), bt, heatColumn ? row[heatColumn - 1] : false));
     }
   }
   return { latestPen: latestPen, latestStatus: latestStatus, btMap: btMap };
@@ -1078,12 +1110,12 @@ function removeCurrentRow_(ss, sowNo) {
   if (found.rowIndex) sheet.deleteRow(found.rowIndex);
 }
 
-function addBtToCurrent_(ss, sowNo, bt, dateStr) {
+function addBtToCurrent_(ss, sowNo, bt, dateStr, heatSign) {
   var sheet = ensureCurrentStatusSheet_(ss);
   var found = findCurrentRow_(sheet, sowNo);
   var row = found.row || emptyCurrentRow_(sowNo);
   row.btHistory = row.btHistory || [];
-  row.btHistory.unshift({ date: dateStr, bt: bt });
+  row.btHistory.unshift(btHistoryEntry_(dateStr, bt, heatSign));
   row.btHistory.sort(function(a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
   row.btHistory = row.btHistory.slice(0, 10);
   upsertCurrentRow_(ss, sowNo, row);
@@ -1134,7 +1166,7 @@ function recordMovement(sowNo, penNo, dateStr, authToken) {
   } finally { lock.releaseLock(); }
 }
 
-function recordBTValue(sowNo, bt, dateStr, authToken) {
+function recordBTValue(sowNo, bt, dateStr, authToken, heatSign) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
@@ -1143,10 +1175,18 @@ function recordBTValue(sowNo, bt, dateStr, authToken) {
     var sn = String(sowNo);
     var date = parseInputDate(dateStr);
     var ds = toDateString(date);
+    if (heatSign !== undefined && typeof heatSign !== 'boolean') throw new Error('発情兆候を確認してください');
+    var sheet = ss.getSheetByName('繁殖管理');
+    var values = [date, sn, '', bt, ''];
+    if (heatSign === true) {
+      var heatColumn = ensureBtHeatSignColumn_(sheet);
+      while (values.length < heatColumn) values.push('');
+      values[heatColumn - 1] = '♥';
+    }
     markQueuedMutation_();
-    ss.getSheetByName('繁殖管理').appendRow([date, sn, '', bt, '']);
+    sheet.appendRow(values);
     markSowHistoryDirty_();
-    addBtToCurrent_(ss, sn, bt, ds);
+    addBtToCurrent_(ss, sn, bt, ds, heatSign);
     invalidateInitialCache_();
     return { success: true };
   } catch (e) {
@@ -1842,6 +1882,7 @@ function deriveCurrentRowForSow_(ss, sowNo, source) {
   var latestStatus = null;
   var statusEvents = [];
   var btHistory = [];
+  var heatColumn = btHeatSignColumn_(breeding[0]);
   for (var i = 1; i < breeding.length; i++) {
     var row = breeding[i];
     if (normalizeSowNo(row[1]) !== sn) continue;
@@ -1860,7 +1901,7 @@ function deriveCurrentRowForSow_(ss, sowNo, source) {
       }
     }
     if (bt !== '' && bt !== null && bt !== undefined) {
-      btHistory.push({ date: toDateString(d), bt: bt });
+      btHistory.push(btHistoryEntry_(toDateString(d), bt, heatColumn ? row[heatColumn - 1] : false));
     }
   }
 
@@ -1949,6 +1990,7 @@ function deriveCurrentStatusRows_(ss) {
       var sowNo = normalizeSowNo(rows[i][definition[2]]);
       if (!sowNo) continue;
       if (!groups[sowNo]) groups[sowNo] = { breeding: [[]], mating: [[]], farrowing: [[]], penAreas: penAreas };
+      groups[sowNo][definition[1]][0] = rows[0] || [];
       groups[sowNo][definition[1]].push(rows[i]);
     }
   });
