@@ -23,8 +23,8 @@ async function check() {
   if (process.argv.includes('--backend-only')) return;
   const worker = await fetch('https://takuei64.github.io/hanshoku-kanri-okayama/sw.js', {signal:AbortSignal.timeout(15000), cache:'no-store'});
   const source = await worker.text();
-  if (!worker.ok || !source.includes('breeding-okayama-pwa-v11-task-master') || !source.includes('js_snapshot.js') || !source.includes('js_nursing.js') || !source.includes('js_semenmaker.js')) throw new Error('Pagesの新しいService Workerは未反映です');
-  console.log('GitHub Pages: v11-task-master / nursing and semen-maker modules — OK');
+  if (!worker.ok || !source.includes('breeding-okayama-pwa-v12-task-table') || !source.includes('js_snapshot.js') || !source.includes('js_nursing.js') || !source.includes('js_semenmaker.js')) throw new Error('Pagesの新しいService Workerは未反映です');
+  console.log('GitHub Pages: v12-task-table / nursing and semen-maker modules — OK');
   console.log('AndroidのOSによるBackground Sync発火は実機での確認が必要です。');
 }
 check().catch(error => { console.error('確認未完了: ' + (error.name === 'TimeoutError' ? '通信タイムアウト' : error.message)); process.exitCode = 1; });
