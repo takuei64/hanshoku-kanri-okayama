@@ -412,7 +412,13 @@ var SowCard = {
           (editable ? ' onclick="SowCard.openEdit(' + i + ')"' : '') + '>';
         html += '<div class="tl-date">' + (t.date || '') + '</div>';
         html += '<span class="tl-event" style="background:' + color + '">' + t.event + '</span>';
-        if (t.detail) html += '<span class="tl-detail">' + SowCard.esc(t.detail) + '</span>';
+        var detailHtml = SowCard.esc(t.detail || '');
+        if (t.heatSign === true) {
+          detailHtml = detailHtml.indexOf('♥') >= 0
+            ? detailHtml.replace(/♥/g, Breeding.heatSignHtml(true).trim())
+            : detailHtml + Breeding.heatSignHtml(true);
+        }
+        if (detailHtml) html += '<span class="tl-detail">' + detailHtml + '</span>';
         if (t.event === '種付' && t.semenCollectionDate && String(t.detail || '').indexOf('精液') < 0) {
           html += '<span class="tl-detail">精液' + SowCard.esc(t.semenAgeDays) + '日齢（採取 ' + SowCard.esc(t.semenCollectionDate) + '）</span>';
         }
@@ -499,7 +505,7 @@ var SowCard = {
     if (record.event === '離乳') {
       return record.date + '／離乳 ' + record._weaned + '／死亡 ' + record._deaths;
     }
-    if (record.event === '繁殖管理') return record.date + '／BT ' + record._bt;
+    if (record.event === '繁殖管理') return record.date + '／BT ' + record._bt + (record.heatSign === true ? ' ♥発情兆候' : '');
     return record.date;
   },
 
@@ -551,7 +557,7 @@ var SowCard = {
       updated._bt = bt;
       var details = [];
       if (updated._penNo) details.push('Pen ' + updated._penNo);
-      details.push('BT ' + bt);
+      details.push('BT ' + bt + (updated.heatSign === true ? ' ♥' : ''));
       if (updated._status) details.push(updated._status);
       updated.detail = details.join(' / ');
       operationType = 'updateBTRecord';
@@ -575,9 +581,9 @@ var SowCard = {
         Nursing.applyHistoryChangeLocal(sowNo, original.event, original, updated);
         if (original.event === '繁殖管理') {
           Breeding.removeBTLocal(sowNo, original.date, original._bt);
-          Breeding.addBTLocal(sowNo, updated._bt, newDate);
-          PostMating.addBTLocal(sowNo, updated._bt, newDate);
-          ReheatCheck.addBTLocal(sowNo, updated._bt, newDate);
+          Breeding.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
+          PostMating.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
+          ReheatCheck.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
         }
       },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }

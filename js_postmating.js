@@ -8,13 +8,15 @@ var PostMating = {
     Breeding.render();
   },
 
-  addBTLocal: function(sowNo, bt, dateStr) {
+  addBTLocal: function(sowNo, bt, dateStr, heatSign) {
     sowNo = String(sowNo);
     var updated = false;
     for (var i = 0; i < PostMating.list.length; i++) {
       if (String(PostMating.list[i].sowNo) === sowNo) {
         if (!PostMating.list[i].btHistory) PostMating.list[i].btHistory = [];
-        PostMating.list[i].btHistory.unshift({ date: dateStr, bt: bt });
+        var entry = { date: dateStr, bt: bt };
+        if (heatSign === true) entry.heatSign = true;
+        PostMating.list[i].btHistory.unshift(entry);
         PostMating.list[i].btHistory.sort(function(a, b) {
           return String(b.date || '').localeCompare(String(a.date || ''));
         });
