@@ -126,7 +126,7 @@ function validateQueuedOperation_(operation) {
 
   var allowed = {
     recordMovement: 3,
-    recordBTValue: 3,
+    recordBTValue: [3, 4],
     recordStatusChange: 3,
     recordMating: 2,
     recordFarrowing: [4, 8],
@@ -173,6 +173,7 @@ function validateQueuedOperation_(operation) {
     if (!date || isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateText) return '日付を確認してください';
   }
   if (type === 'recordBTValue' && (!isFinite(Number(operation.args[1])) || Number(operation.args[1]) <= 0)) return 'BT値を確認してください';
+  if (type === 'recordBTValue' && operation.args.length === 4 && typeof operation.args[3] !== 'boolean') return '発情兆候を確認してください';
   if (type === 'recordMovement' && !String(operation.args[1] || '').trim()) return '移動先PENを確認してください';
   if (type === 'recordStatusChange' && !String(operation.args[1] || '').trim()) return '状態を確認してください';
   if (type === 'recordFarrowing' || type === 'recordWeaning' || type === 'recordNursingAccident') {
@@ -221,7 +222,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     case 'recordMovement':
       return recordMovement(args[0], args[1], args[2], authToken);
     case 'recordBTValue':
-      return recordBTValue(args[0], args[1], args[2], authToken);
+      return recordBTValue(args[0], args[1], args[2], authToken, args[3]);
     case 'recordStatusChange':
       return recordStatusChange(args[0], args[1], args[2], authToken);
     case 'recordMating':

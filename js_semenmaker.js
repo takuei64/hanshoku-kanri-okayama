@@ -157,7 +157,7 @@ var SemenMaker = {
 
   renderHtml: function(selected) {
     var makers = SemenMaker.activeList();
-    var html = '<button type="button" class="maker-chip maker-none' + (!selected ? ' selected' : '') + '" data-maker-index="-1">未選択（従来）</button>';
+    var html = '';
     for (var i = 0; i < makers.length; i++) {
       var m = makers[i];
       var on = selected === m.name;

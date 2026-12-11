@@ -109,6 +109,7 @@ function buildSowCardFromData_(sowNo, cardData) {
 
   // 繁殖管理（移動・BT値・ステータス統合）
   var breedData = cardData['繁殖管理'] || [];
+  var heatColumn = btHeatSignColumn_(breedData[0]);
   var breedingRecords = [];
   var currentPen = '未登録';
   var latestPenDate = null;
@@ -123,7 +124,8 @@ function buildSowCardFromData_(sowNo, cardData) {
       date: toDateString(date),
       penNo: penNo || '',
       bt: bt || '',
-      status: status || ''
+      status: status || '',
+      heatSign: heatColumn ? isBtHeatSign_(breedData[i][heatColumn - 1]) : false
     });
 
     if (penNo && date instanceof Date && (!latestPenDate || date >= latestPenDate)) {
@@ -139,9 +141,11 @@ function buildSowCardFromData_(sowNo, cardData) {
     var r = breedingRecords[i];
     var details = [];
     if (r.penNo) details.push('Pen ' + r.penNo);
-    if (r.bt) details.push('BT ' + r.bt);
+    if (r.bt) details.push('BT ' + r.bt + (r.heatSign ? ' ♥' : ''));
     if (r.status) details.push(r.status);
-    timeline.push({ date: r.date, event: '繁殖管理', detail: details.join(' / '), _penNo: r.penNo, _bt: r.bt, _status: r.status });
+    var breedingEvent = { date: r.date, event: '繁殖管理', detail: details.join(' / '), _penNo: r.penNo, _bt: r.bt, _status: r.status };
+    if (r.heatSign) breedingEvent.heatSign = true;
+    timeline.push(breedingEvent);
   }
 
   // 種付履歴（＋母豚記録にない場合の基本情報構築）

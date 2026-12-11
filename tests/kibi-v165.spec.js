@@ -123,7 +123,10 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
   try {
     await page.locator('#card-900 .btn-mate').click();
     await expect(page.locator('#status-maker-chips .maker-chip.selected')).toHaveText('全農デュロック');
+    await expect(page.locator('#status-maker-chips .maker-chip')).toHaveText(['全農デュロック', 'ハイポーデュロック']);
     await page.locator('#status-date').fill(recordDate);
+    expect(await page.locator('#status-semen-chips .semen-chip').evaluateAll(buttons => buttons.map(button => button.dataset.age))).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
+    await page.locator('#status-semen-chips button[data-age="8"]').click();
     await page.locator('#status-modal .submit-btn').click();
     await expect(page.locator('#status-modal')).toBeHidden();
     await expectDurableCount(page, 1);
@@ -131,8 +134,11 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
     await page.evaluate(() => App.navigateTo('sowcard', { sowNo: '903' }));
     await page.locator('#card-result').getByRole('button', { name: '種付登録', exact: true }).click();
     await expect(page.locator('#mating-maker-chips .maker-chip.selected')).toHaveText('全農デュロック');
+    await expect(page.locator('#mating-maker-chips .maker-chip')).toHaveText(['全農デュロック', 'ハイポーデュロック']);
     await page.locator('#mating-maker-chips').getByRole('button', { name: 'ハイポーデュロック', exact: true }).click();
     await page.locator('#mating-date').fill(recordDate);
+    expect(await page.locator('#mating-semen-chips .semen-chip').evaluateAll(buttons => buttons.map(button => button.dataset.age))).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
+    await page.locator('#mating-semen-chips button[data-age="0"]').click();
     await page.locator('#mating-modal .submit-btn').click();
     await expect(page.locator('#mating-modal')).toBeHidden();
     await expectDurableCount(page, 2);
@@ -142,6 +148,7 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
       { type: 'recordMating', args: ['900', recordDate], maker: '全農デュロック' },
       { type: 'recordMating', args: ['903', recordDate], maker: 'ハイポーデュロック' }
     ]);
+    expect(before.queue.map(op => [op.semenCollectionDate, op.semenAgeDays])).toEqual([['2026-12-03', 8], [recordDate, 0]]);
     expect(before.backgroundQueue.map(op => op.semenMaker).sort()).toEqual(['ハイポーデュロック', '全農デュロック'].sort());
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expectDurableCount(page, 2);
@@ -344,6 +351,8 @@ test('哺乳の離乳記録は場所を変えず、既存の離乳・繁殖舎�
     expect(saved.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '1002', area: '分娩舎' });
     expect(saved.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
     expect(saved.queue[0]).toMatchObject({ type: 'recordNursingWeaning', args: ['902', recordDate, 10, 2, ''] });
+    await expect(page.locator('#nursing-list .nursing-card')).toHaveCount(0);
+    await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('');
 
     await page.locator('[data-page="weaning"]').click();
     await page.locator('#weaning-list .card').filter({ hasText: 'No.901' }).getByRole('button', { name: '離乳登録' }).click();
@@ -381,6 +390,10 @@ test('哺乳の離乳記録は場所を変えず、既存の離乳・繁殖舎�
     expect(after.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '12', area: '繁殖舎' });
     expect(after.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
     expect(after.locations.find(s => s.sowNo === '901')).toMatchObject({ penNo: '58', area: '繁殖舎' });
+    await page.locator('[data-page="farrowing"]').click();
+    await page.locator('#farrow-subtab-nursing').click();
+    await expect(page.locator('#nursing-list .nursing-card')).toHaveCount(0);
+    await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('');
   } finally { await context.close(); }
 });
 

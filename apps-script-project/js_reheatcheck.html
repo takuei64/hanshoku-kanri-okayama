@@ -13,13 +13,15 @@ var ReheatCheck = {
     return App.getStatusBadgeClass(status);
   },
 
-  addBTLocal: function(sowNo, bt, dateStr) {
+  addBTLocal: function(sowNo, bt, dateStr, heatSign) {
     sowNo = String(sowNo);
     var updated = false;
     for (var i = 0; i < ReheatCheck.list.length; i++) {
       if (String(ReheatCheck.list[i].sowNo) === sowNo) {
         if (!ReheatCheck.list[i].btHistory) ReheatCheck.list[i].btHistory = [];
-        ReheatCheck.list[i].btHistory.unshift({ date: dateStr, bt: bt });
+        var entry = { date: dateStr, bt: bt };
+        if (heatSign === true) entry.heatSign = true;
+        ReheatCheck.list[i].btHistory.unshift(entry);
         ReheatCheck.list[i].btHistory.sort(function(a, b) {
           return String(b.date || '').localeCompare(String(a.date || ''));
         });
