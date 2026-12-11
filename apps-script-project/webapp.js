@@ -94,6 +94,14 @@ function handlePwaJsonp_(e, token) {
       response.result = refreshAllData(token);
     } else if (method === 'getSowCard' && args.length === 1) {
       response.result = getSowCard(args[0], token);
+    } else if (method === 'getMatingLotReport' && args.length === 0) {
+      response.result = getMatingLotReport(token);
+    } else if (method === 'getSemenMakers' && args.length === 0) {
+      response.result = getSemenMakers(token);
+    } else if (method === 'getSowHistoryBundle' && args.length === 0) {
+      response.result = getSowHistoryBundle(token);
+    } else if (method === 'warmSowHistory' && args.length === 0) {
+      response.result = warmSowHistory(token);
     } else if (method === 'executeQueuedOperation' && args.length === 1) {
       response.result = executeQueuedOperation(args[0], token);
     } else {

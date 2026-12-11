@@ -38,13 +38,24 @@ var Weaning = {
       html += '<span class="pen-no">Pen ' + s.penNo + '</span>';
       html += '</div>';
       if (s.info) html += '<div class="reason-label">' + s.info + '</div>';
-      html += '<button class="submit-btn" onclick="Weaning.open(\'' + s.sowNo + '\',\'' + s.penNo + '\')">離乳登録</button>';
+      var nursing = Nursing.findItem(s.sowNo);
+      if (nursing && nursing.weaning) {
+        html += '<div class="reason-label">離乳記録済み（' + Nursing.esc(nursing.weaning.date) + '・' + nursing.weaning.weaned + '頭）</div>';
+        html += '<button class="submit-btn" onclick="Weaning.open(\'' + s.sowNo + '\',\'' + s.penNo + '\')">繁殖舎へ移動</button>';
+      } else {
+        html += '<button class="submit-btn" onclick="Weaning.open(\'' + s.sowNo + '\',\'' + s.penNo + '\')">離乳登録</button>';
+      }
       html += '</div>';
     }
     container.innerHTML = html;
   },
 
   open: function(sowNo, currentPen) {
+    var nursing = Nursing.findItem(sowNo);
+    if (nursing && nursing.weaning) {
+      SowLocation.openMoveModal(sowNo, currentPen);
+      return;
+    }
     Weaning.selectedSow = String(sowNo);
     Weaning.selectedCurrentPen = String(currentPen);
     document.getElementById('weaning-sow-label').textContent = 'No.' + sowNo;
@@ -74,15 +85,16 @@ var Weaning = {
     }
 
     if (!await OfflineSync.enqueueDurably('recordWeaning', [sowNo, dateStr, weanedCount, targetPen], { applyLocal: function() {
-      Weaning.applyLocal(sowNo, targetPen, dateStr);
+      Weaning.applyLocal(sowNo, targetPen, dateStr, weanedCount);
       Weaning.render();
     } })) return;
     App.hideModal('weaning-modal');
     App.toast('離乳・移動を記録しました');
   },
 
-  applyLocal: function(sowNo, targetPen, dateStr) {
+  applyLocal: function(sowNo, targetPen, dateStr, weanedCount) {
     var sn = String(sowNo);
+    Nursing.applyWeaningLocal(sn, dateStr, weanedCount, 0, '');
     var current = SowLocation.findSow(sn);
     if (current && current.latestMoveDate && dateStr < current.latestMoveDate) return;
     SowLocation.applyMovementLocal(sn, targetPen, dateStr, '繁殖舎');

@@ -69,7 +69,7 @@ function executeQueuedOperation(operation, authToken) {
     SpreadsheetApp.flush();
     queuedOperationContext_ = { mutationStarted: false, sheet: logSheet, row: journalRow, operation: operation, fingerprint: fingerprint };
     try {
-      result = dispatchQueuedOperation_(operation.type, operation.args, authToken);
+      result = dispatchQueuedOperation_(operation.type, operation.args, authToken, operation);
     } catch (dispatchError) {
       result = queuedErrorResult_(dispatchError);
     }
@@ -129,9 +129,9 @@ function validateQueuedOperation_(operation) {
     recordBTValue: 3,
     recordStatusChange: 3,
     recordMating: 2,
-    recordFarrowing: 4,
+    recordFarrowing: [4, 8],
     recordWeaning: 4,
-    recordNursingAccident: 3,
+    recordNursingAccident: [3, 6],
     recordPenTasks: 3,
     deletePenTask: 3,
     deleteBreedingRecord: 5,
@@ -141,18 +141,31 @@ function validateQueuedOperation_(operation) {
     updateMatingRecord: 3,
     updateFarrowingRecord: 7,
     updateWeaningRecord: 7,
-    updateBTRecord: 5
+    updateBTRecord: 5,
+    saveSemenMakers: 1,
+    recordMatingPlan: 4,
+    deleteMatingPlan: 2,
+    recordNursingGroup: 6,
+    recordNursingEvent: 8,
+    recordNursingWeaning: 5,
+    upsertSowMaster: 4,
+    batchUpsertSowMaster: 1
   };
   var type = String(operation.type || '');
   if (!allowed[type]) return '未対応の保存処理です';
-  if (operation.args.length !== allowed[type]) return '送信項目の数が不正です';
+  var lengths = Array.isArray(allowed[type]) ? allowed[type] : [allowed[type]];
+  if (lengths.indexOf(operation.args.length) < 0) return '送信項目の数が不正です';
   if (type === 'recordPenTasks' && !Array.isArray(operation.args[1])) return '作業項目が不正です';
+  if (type === 'saveSemenMakers') return Array.isArray(operation.args[0]) ? '' : 'メーカー一覧が不正です';
+  if (type === 'batchUpsertSowMaster') return Array.isArray(operation.args[0]) && operation.args[0].length ? '' : '母豚マスターの一覧が不正です';
   if (!String(operation.args[0] === null || operation.args[0] === undefined ? '' : operation.args[0]).trim()) return '対象の母豚NoまたはPENを確認してください';
   var dateColumns = {
     recordMovement: [2], recordBTValue: [2], recordStatusChange: [2], recordMating: [1],
     recordFarrowing: [1], recordWeaning: [1], recordNursingAccident: [1], recordPenTasks: [2],
     deletePenTask: [2], deleteBreedingRecord: [1], deleteMatingRecord: [1], deleteFarrowingRecord: [1], deleteWeaningRecord: [1],
-    updateMatingRecord: [1, 2], updateFarrowingRecord: [1, 4], updateWeaningRecord: [1, 4], updateBTRecord: [1, 3]
+    updateMatingRecord: [1, 2], updateFarrowingRecord: [1, 4], updateWeaningRecord: [1, 4], updateBTRecord: [1, 3],
+    recordMatingPlan: [2], deleteMatingPlan: [1], recordNursingGroup: [1, 2],
+    recordNursingEvent: [1, 2], recordNursingWeaning: [1], upsertSowMaster: operation.args[1] ? [1] : []
   };
   for (var i = 0; i < dateColumns[type].length; i++) {
     var dateText = String(operation.args[dateColumns[type][i]] || '');
@@ -168,13 +181,28 @@ function validateQueuedOperation_(operation) {
     if (operation.args[2] === '' || operation.args[2] === null || !isFinite(count) || count < minimum || Math.floor(count) !== count) return '頭数を確認してください';
     if (type === 'recordFarrowing') {
       var stillBorn = Number(operation.args[3]);
+      if (operation.args.length === 8) {
+        var stillBlack = Number(operation.args[4]);
+        if (!isFinite(stillBlack) || stillBlack < 0 || Math.floor(stillBlack) !== stillBlack) return '死産数を確認してください';
+        stillBorn += stillBlack;
+      }
       if (!isFinite(stillBorn) || stillBorn < 0 || Math.floor(stillBorn) !== stillBorn || stillBorn > count) return '死産数を確認してください';
     }
   }
   return '';
 }
 
-function dispatchQueuedOperation_(type, args, authToken) {
+function queuedMatingOptions_(operation) {
+  if (!operation || operation.type !== 'recordMating') return null;
+  var options = {};
+  ['semenCollectionDate', 'semenMaker'].forEach(function(key) {
+    if (typeof operation[key] === 'string' && operation[key]) options[key] = operation[key];
+  });
+  if (options.semenCollectionDate && operation.semenAgeDays !== undefined && operation.semenAgeDays !== null) options.semenAgeDays = operation.semenAgeDays;
+  return Object.keys(options).length ? options : null;
+}
+
+function dispatchQueuedOperation_(type, args, authToken, operation) {
   // 既存シートの欠落は書込み前に判定する。マスタ/設定の修復後に同じIDを
   // 再送可能にし、複数シートを使う種付・離乳も片方だけ書き込まない。
   var requiredSheets = {
@@ -197,13 +225,32 @@ function dispatchQueuedOperation_(type, args, authToken) {
     case 'recordStatusChange':
       return recordStatusChange(args[0], args[1], args[2], authToken);
     case 'recordMating':
-      return recordMating(args[0], args[1], authToken);
+      var matingOptions = queuedMatingOptions_(operation);
+      return matingOptions ? recordMating(args[0], args[1], authToken, matingOptions) : recordMating(args[0], args[1], authToken);
     case 'recordFarrowing':
+      if (args.length === 8) return recordFarrowing(args[0], args[1], args[2], args[3], authToken, args[4], args[5], args[6], args[7]);
       return recordFarrowing(args[0], args[1], args[2], args[3], authToken);
     case 'recordWeaning':
       return recordWeaning(args[0], args[1], args[2], args[3], authToken);
     case 'recordNursingAccident':
+      if (args.length === 6) return recordNursingAccident(args[0], args[1], args[2], authToken, args[3], args[4], args[5]);
       return recordNursingAccident(args[0], args[1], args[2], authToken);
+    case 'recordNursingWeaning':
+      return recordNursingWeaning(args[0], args[1], args[2], args[3], args[4], authToken);
+    case 'recordNursingGroup':
+      return recordNursingGroup(args[0], args[1], args[2], args[3], args[4], args[5], authToken);
+    case 'recordNursingEvent':
+      return recordNursingEvent(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], authToken);
+    case 'recordMatingPlan':
+      return recordMatingPlan(args[0], args[1], args[2], args[3], authToken);
+    case 'deleteMatingPlan':
+      return deleteMatingPlan(args[0], args[1], authToken);
+    case 'saveSemenMakers':
+      return saveSemenMakers(args[0], authToken);
+    case 'upsertSowMaster':
+      return upsertSowMaster(args[0], args[1], args[2], args[3], authToken);
+    case 'batchUpsertSowMaster':
+      return batchUpsertSowMaster(args[0], authToken);
     case 'recordPenTasks':
       return recordPenTasks(args[0], args[1], args[2], authToken);
     case 'deletePenTask':
@@ -263,7 +310,12 @@ function saveOfflineSyncEntry_(sheet, row, operation, value) {
 }
 
 function queuedOperationFingerprint_(operation) {
-  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify([operation.type, operation.args]), Utilities.Charset.UTF_8);
+  // Metadata changes must not reuse a completed operation ID. Keep old hashes
+  // byte-for-byte compatible for the queues already stored on existing devices.
+  var fields = [operation.type, operation.args];
+  var matingOptions = queuedMatingOptions_(operation);
+  if (matingOptions) fields.push(matingOptions);
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(fields), Utilities.Charset.UTF_8);
   return bytes.map(function(value) { return ('0' + ((value + 256) % 256).toString(16)).slice(-2); }).join('');
 }
 
