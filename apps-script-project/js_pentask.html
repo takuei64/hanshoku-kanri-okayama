@@ -171,6 +171,18 @@ var PenTask = {
     PenTask.list.sort(function(a, b) { return (parseInt(a.penNo, 10) || 99999) - (parseInt(b.penNo, 10) || 99999); });
   },
 
+  escapeText: function(value) {
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  },
+
+  renderTaskHeading: function(type) {
+    // 表示だけを改行し、作業マスター名・記録キーは元の文字列を使う。
+    var text = String(type);
+    var dose = text.match(/^(.*?)(\s*)([0-9０-９]+回目)$/);
+    return '<span class="pt-task-name">' + PenTask.escapeText(dose ? dose[1] : text) + '</span>' +
+      (dose ? dose[2].replace(/\s+/g, ' ') + '<span class="pt-task-dose">' + PenTask.escapeText(dose[3]) + '</span>' : '');
+  },
+
   renderGroup: function(rows, areaType) {
     var isBreeding = areaType === 'breeding';
     var title = isBreeding ? '交配舎ペン' : '分娩舎ペン';
@@ -186,20 +198,26 @@ var PenTask = {
       return html + '<div class="pentask-group-empty">保存済みの作業設定はありません。オンライン時に作業マスターを自動確認します</div>';
     }
 
-    html += '<table class="pentask-table">';
+    html += '<table class="pentask-table' + (isBreeding && taskTypes.length <= 3 ? ' pentask-table-breeding' : '') + '">';
     html += '<thead><tr>';
     html += '<th>Pen</th>';
     html += '<th>母豚</th>';
     html += '<th>' + (isBreeding ? '種付後' : '日齢') + '</th>';
     for (var i = 0; i < taskTypes.length; i++) {
-      html += '<th>' + taskTypes[i] + '</th>';
+      html += '<th>' + (isBreeding ? PenTask.renderTaskHeading(taskTypes[i]) : taskTypes[i]) + '</th>';
     }
     html += '</tr></thead><tbody>';
     for (var r = 0; r < rows.length; r++) {
       var p = rows[r];
       html += '<tr onclick="PenTask.openModal(\'' + p.penNo + '\')">';
       html += '<td><strong>' + p.penNo + '</strong></td>';
-      html += '<td style="font-size:11px">' + (p.sows || []).join(',') + '</td>';
+      var sowLabels = (p.sows || []).join(',');
+      if (isBreeding && taskTypes.length <= 3) {
+        sowLabels = (p.sows || []).map(function(no) {
+          return '<span class="pt-sow-number">' + PenTask.escapeText(no) + '</span>';
+        }).join(',<wbr>');
+      }
+      html += '<td style="font-size:11px">' + sowLabels + '</td>';
       var ageMark = !isBreeding && p.startSource && p.startSource !== 'farrow'
         ? ' <span style="font-size:10px;color:var(--text-sub)" title="分娩記録なし: ' +
           (p.startSource === 'estimated' ? '種付+114日推定' : '移動日基準') + '">(推)</span>'
