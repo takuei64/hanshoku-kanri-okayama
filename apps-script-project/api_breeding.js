@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_input_integrity';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_task_master';
 var CACHE_KEY_MATING = 'matingMap_v4';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -121,7 +121,7 @@ function getInitialDataCached_() {
   var cache = getCache_();
   var cached = cache.get(CACHE_KEY_INITIAL);
   if (cached) {
-    try { return attachMatingPlan_(JSON.parse(cached)); } catch(e) {}
+    try { return attachMatingPlan_(attachFreshPenTaskMaster_(JSON.parse(cached))); } catch(e) {}
   }
   var data = getInitialData_();
   try {

@@ -8,6 +8,65 @@ var PenTask = {
   taskTypes: [],
   dueDays: {},
   selectedPen: null,
+  masterLoaded: false,
+  masterRefreshing: false,
+  masterCheckedAt: 0,
+  masterMessage: '',
+
+  setMaster: function(config) {
+    if (!config || !Array.isArray(config.farrowingTypes) || !Array.isArray(config.breedingTypes) || !config.days || typeof config.days !== 'object') return false;
+    PenTask.farrowingTaskTypes = config.farrowingTypes.slice();
+    PenTask.breedingTaskTypes = config.breedingTypes.slice();
+    PenTask.dueDays = Object.assign({}, config.days);
+    PenTask.masterLoaded = true;
+    return true;
+  },
+
+  showMasterStatus: function() {
+    ['pentask-master-status', 'pentask-modal-master-status'].forEach(function(id) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = PenTask.masterMessage;
+    });
+  },
+
+  /** Read only the master, even while unsent animal records prevent a full refresh. */
+  refreshMaster: function(force) {
+    if (PenTask.masterRefreshing || (!force && Date.now() - PenTask.masterCheckedAt < 30000)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      PenTask.masterMessage = '圏外のため、保存済みの作業設定を表示しています';
+      PenTask.showMasterStatus(); return;
+    }
+    if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+    PenTask.masterRefreshing = true;
+    PenTask.masterMessage = '作業マスターの最新設定を確認しています…';
+    PenTask.showMasterStatus();
+    function failed(error) {
+      PenTask.masterRefreshing = false;
+      PenTask.masterCheckedAt = Date.now();
+      PenTask.masterMessage = error && (error.authRequired || error.category === 'auth' || /認証|ログイン/.test(error.message || ''))
+        ? '最新設定の確認には再ログインが必要です。保存済みの設定は使えます'
+        : '最新設定を確認できませんでした。保存済みの設定を表示しています';
+      PenTask.showMasterStatus();
+    }
+    try {
+      google.script.run.withSuccessHandler(function(config) {
+        if (!config || !Array.isArray(config.farrowingTypes) || !Array.isArray(config.breedingTypes) || !config.days) { failed(); return; }
+        // Read the latest saved snapshot at response time, preserving every queued local change.
+        var data = App.replaySnapshot(App.readSnapshot() || App.snapshotData());
+        data.penTaskConfig = config;
+        App.applyData(data, false, true);
+        PenTask.refreshTargetsLocal();
+        var saved = App.writeSnapshot(App.snapshotData());
+        PenTask.masterRefreshing = false;
+        PenTask.masterCheckedAt = Date.now();
+        PenTask.masterMessage = saved ? '作業マスターの最新設定を反映しました' : '設定を表示しましたが、端末への保存を確認してください';
+        PenTask.showMasterStatus();
+        if (App.currentPage === 'pentask') PenTask.render();
+        var modal = document.getElementById('pentask-modal');
+        if (modal && modal.classList.contains('active') && PenTask.selectedPen) PenTask.openModal(PenTask.selectedPen, true);
+      }).withFailureHandler(failed).getPenTaskMaster(App.authToken);
+    } catch (error) { failed(error); }
+  },
 
   findPen: function(penNo) {
     for (var i = 0; i < PenTask.list.length; i++) {
@@ -17,6 +76,7 @@ var PenTask = {
   },
 
   getTaskTypes: function(pen) {
+    if (PenTask.masterLoaded) return (pen && pen.areaType === 'breeding' ? PenTask.breedingTaskTypes : PenTask.farrowingTaskTypes) || [];
     if (pen && pen.taskTypes && pen.taskTypes.length) return pen.taskTypes;
     var areaType = pen && pen.areaType;
     var masterTypes = areaType === 'breeding' ? PenTask.breedingTaskTypes : PenTask.farrowingTaskTypes;
@@ -59,9 +119,9 @@ var PenTask = {
     var startDate = destination && destination.startDate > target.startDate ? destination.startDate : target.startDate;
     var age = Math.floor((Date.parse(App.today()) - Date.parse(startDate)) / 86400000);
     var types = PenTask.getTaskTypes({ areaType: target.areaType });
-    if (!types.length && previous && previous.taskTypes) types = previous.taskTypes.slice();
+    if (!PenTask.masterLoaded && !types.length && previous && previous.taskTypes) types = previous.taskTypes.slice();
     var priorTasks = destination && destination.tasks || previous && previous.tasks || {};
-    var tasks = {};
+    var tasks = Object.assign({}, priorTasks);
     types.forEach(function(type) {
       var prior = priorTasks[type] || {};
       var date = prior.date && prior.date >= startDate ? prior.date : '';
@@ -123,7 +183,7 @@ var PenTask = {
       return html + '<div class="pentask-group-empty">現在の対象ペンはありません</div>';
     }
     if (taskTypes.length === 0) {
-      return html + '<div class="pentask-group-empty">作業マスタを設定してください</div>';
+      return html + '<div class="pentask-group-empty">保存済みの作業設定はありません。オンライン時に作業マスターを自動確認します</div>';
     }
 
     html += '<table class="pentask-table">';
@@ -158,6 +218,7 @@ var PenTask = {
 
   render: function() {
     PenTask.refreshTargetsLocal();
+    PenTask.showMasterStatus();
     var container = document.getElementById('pentask-list');
     var farrowingRows = [];
     var breedingRows = [];
@@ -171,7 +232,9 @@ var PenTask = {
       PenTask.renderGroup(breedingRows, 'breeding');
   },
 
-  openModal: function(penNo) {
+  openModal: function(penNo, preserveInput) {
+    var savedDate = preserveInput ? document.getElementById('pentask-date').value : '';
+    var selected = preserveInput ? Array.prototype.map.call(document.querySelectorAll('input[name="pentask-type"]:checked'), function(el) { return el.value; }) : [];
     PenTask.refreshTargetsLocal();
     var pen = PenTask.findPen(penNo);
     if (!pen) { App.toast('今回の分娩・種付の記録がある作業対象ペンを選んでください'); return; }
@@ -200,15 +263,17 @@ var PenTask = {
         labelExtra = ' <span style="color:var(--danger);font-size:11px">期限超過</span>';
       }
       html += '<label class="pt-check-row">';
-      html += '<input type="checkbox" name="pentask-type" value="' + type + '"' + (disabled ? ' disabled' : '') + '>';
+      html += '<input type="checkbox" name="pentask-type" value="' + type + '"' + (disabled ? ' disabled' : selected.indexOf(type) >= 0 ? ' checked' : '') + '>';
       html += '<span style="margin-left:8px">' + type + '</span>';
       html += labelExtra;
       html += '</label>';
     }
     box.innerHTML = html;
 
-    App.setDateDefault('pentask-date');
+    if (preserveInput) document.getElementById('pentask-date').value = savedDate;
+    else App.setDateDefault('pentask-date');
     App.showModal('pentask-modal');
+    if (!preserveInput) PenTask.refreshMaster(false);
   },
 
   submit: async function() {
