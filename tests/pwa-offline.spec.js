@@ -68,11 +68,11 @@ test('初期同期後は圏外再起動とBT削除キュー保持ができる', 
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cacheResult = await page.evaluate(async () => {
     const names = await caches.keys();
-    const cache = await caches.open('breeding-okayama-pwa-v9-nursing-semen');
+    const cache = await caches.open('breeding-okayama-pwa-v10-input-integrity');
     const keys = await cache.keys();
     return { names, urls: keys.map(item => new URL(item.url).pathname) };
   });
-  expect(cacheResult.names).toContain('breeding-okayama-pwa-v9-nursing-semen');
+  expect(cacheResult.names).toContain('breeding-okayama-pwa-v10-input-integrity');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/index.html');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/pwa-runtime.js');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/icon-512.png');
@@ -417,7 +417,7 @@ test('初回同期済みの未閲覧個体カードを圏外で開き全4種類�
   expect(queued[0].args).toEqual(['900', '2026-07-01', '2026-07-02']);
   expect(queued[1].args).toEqual(['900', '2026-08-01', 10, 1, '2026-08-02', 11, 0]);
   expect(queued[2].args).toEqual(['900', '2026-08-20', 8, 2, '2026-08-21', 9, 1]);
-  expect(queued[3].args).toEqual(['900', '2026-07-20', 38.5, '2026-07-21', 39]);
+  expect(queued[3].args).toEqual(['900', '2026-07-20', 38.5, '2026-07-21', 39, {oldHeatSign:false,oldPenNo:'',oldStatus:'',heatSign:false}]);
   await expect(page.locator('#sync-status')).toContainText('通信待ち 4');
   await expect(page.locator('#card-result')).toContainText('総産子:11 死産:0');
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -486,7 +486,7 @@ for (const [name, move] of Object.entries(movementRoutes)) {
         if (run) await page.reload({ waitUntil: 'domcontentloaded' });
         const state = await page.evaluate(() => ({ sow: SowLocation.findSow('900'), pen: PenTask.findPen('1002'), farrowing: Farrowing.list[0] }));
         expect(state.sow).toMatchObject({ penNo: '1002', area: '分娩舎', latestMoveDate: '2026-10-09' });
-        expect(state.pen.sows).toContain('900');
+        expect(state.pen).toBeNull();
         expect(state.farrowing.penNo).toBe('1002');
         await page.locator('[data-page="location"]').click();
         await expect(page.locator('#location-list .list-item').filter({ hasText: 'No.900' })).toContainText('Pen 1002');

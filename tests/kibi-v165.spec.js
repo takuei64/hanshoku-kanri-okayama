@@ -255,6 +255,10 @@ test('種付チェック後の廃用で計画と哺乳対象から消え、圏�
     for (const [index, sowNo] of ['900', '902'].entries()) {
       await page.locator('#location-list .list-item').filter({ hasText: 'No.' + sowNo }).click();
       await page.locator('#loc-action-sheet').getByRole('button', { name: '廃用', exact: true }).click();
+      await expect(page.locator('#retirement-modal')).toBeVisible();
+      await expect(page.locator('#retirement-date')).toHaveValue(await page.evaluate(() => App.today()));
+      await expect(page.locator('#retirement-reason')).toHaveValue('老産');
+      await page.locator('#retirement-submit').click();
       await expectDurableCount(page, index + 2);
       await expect(page.locator('#location-list .list-item').filter({ hasText: 'No.' + sowNo })).toHaveCount(0);
     }
@@ -350,7 +354,7 @@ test('哺乳の離乳記録は場所を変えず、既存の離乳・繁殖舎�
     let saved = await durableState(page);
     expect(saved.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '1002', area: '分娩舎' });
     expect(saved.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
-    expect(saved.queue[0]).toMatchObject({ type: 'recordNursingWeaning', args: ['902', recordDate, 10, 2, ''] });
+    expect(saved.queue[0]).toMatchObject({ type: 'recordNursingWeaning', args: ['902', recordDate, 10, 2, '', '2026-12-01'] });
     await expect(page.locator('#nursing-list .nursing-card')).toHaveCount(0);
     await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('');
 
@@ -517,4 +521,38 @@ test('全画面を閉じてもBackground Syncがメーカー・採取日・日�
     }
     fs.rmSync(resolved, { recursive: true, force: true });
   }
+});
+
+
+test('廃用は番号・変更日・その他理由を確認し、取消と保存失敗では入力を保持する', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('[data-page="location"]').click();
+    await page.locator('#location-list .list-item').filter({ hasText: 'No.900' }).click();
+    await page.locator('#loc-action-sheet').getByRole('button', { name: '廃用', exact: true }).click();
+    expect(await page.locator('#retirement-reason option').allTextContents()).toEqual(['老産','突然死','四肢故障','成績不良','子豚を噛み殺す','その他']);
+    await page.locator('#retirement-date').fill('2026-12-01');
+    await page.locator('#retirement-reason').selectOption('その他');
+    await expect(page.locator('#retirement-other')).toBeVisible();
+    await expect(page.locator('#retirement-other')).toHaveAttribute('maxlength','200');
+    await page.locator('#retirement-other').fill('食欲低下');
+    const messages = [];
+    page.once('dialog', dialog => { messages.push(dialog.message()); return dialog.dismiss(); });
+    await page.locator('#retirement-submit').click();
+    await expect(page.locator('#retirement-modal')).toBeVisible();
+    expect((await durableState(page)).queue).toHaveLength(0);
+    expect(messages[0]).toContain('No.900'); expect(messages[0]).toContain('2026-12-01'); expect(messages[0]).toContain('食欲低下');
+    await page.evaluate(() => { window.savedRetirementEnqueue = OfflineSync.enqueueDurably; OfflineSync.enqueueDurably = async () => null; });
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#retirement-submit').click();
+    await expect(page.locator('#retirement-modal')).toBeVisible();
+    await expect(page.locator('#retirement-other')).toHaveValue('食欲低下');
+    expect((await durableState(page)).locations.map(s => s.sowNo)).toContain('900');
+    await page.evaluate(() => { OfflineSync.enqueueDurably = window.savedRetirementEnqueue; });
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#retirement-submit').click();
+    await expectDurableCount(page,1);
+    await expect(page.locator('#retirement-modal')).not.toBeVisible();
+    expect((await durableState(page)).queue[0].args).toEqual(['900','廃用（その他：食欲低下）','2026-12-01']);
+  } finally { await context.close(); }
 });
