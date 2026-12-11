@@ -104,7 +104,7 @@ var Breeding = {
           var b = s.btHistory[j];
           // 今日入力したBT値だけ枠の色を変え、どこまで入力したか一目で分かるようにする
           var todayCls = String(b.date || '') === today ? ' bt-today' : '';
-          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ')">' + (b.date || '').slice(5) + ' ' + b.bt + Breeding.heatSignHtml(b.heatSign) + '</span>';
+          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ',' + (b.heatSign === true) + ')">' + (b.date || '').slice(5) + ' ' + b.bt + Breeding.heatSignHtml(b.heatSign) + '</span>';
         }
         html += '</div>';
       }
@@ -251,9 +251,11 @@ var Breeding = {
   },
 
   submitBT: async function() {
-    var bt = parseFloat(document.getElementById('bt-value').value);
+    var btText = document.getElementById('bt-value').value.trim();
+    var bt = Number(btText);
     var dateStr = document.getElementById('bt-date').value;
-    if (isNaN(bt)) { App.toast('BT値を入力してください'); return; }
+    if (!btText || !isFinite(bt) || bt <= 0) { App.toast('BT値は0より大きい数値で入力してください'); return; }
+    if (SemenCollection.parseIso(dateStr) === null) { App.toast('測定日を確認してください'); return; }
 
     var sowNo = Breeding.selectedSow;
     var heatSign = Breeding.heatSignSelected;
@@ -302,7 +304,7 @@ var Breeding = {
       var maker = SemenMaker.read('status-maker-chips');
       meta = SemenMaker.withMaker(meta, maker);
       if (!await OfflineSync.enqueueDurably('recordMating', [action.sowNo, dateStr], {
-        applyLocal: function() { Breeding.render(); }
+        applyLocal: function() { Mating.applyLocal(action.sowNo, dateStr); }
       }, meta)) return;
       App.toast('種付実施を記録しました' + SemenCollection.toastSuffix(meta) + SemenMaker.toastSuffix(maker));
     } else {
@@ -340,7 +342,7 @@ var Breeding = {
     if (App.currentPage === 'breeding') Breeding.render();
   },
 
-  removeBTLocal: function(sowNo, dateStr, bt) {
+  removeBTLocal: function(sowNo, dateStr, bt, heatSign) {
     sowNo = String(sowNo);
     var lists = [Breeding.list];
     if (typeof PostMating !== 'undefined') lists.push(PostMating.list);
@@ -353,7 +355,7 @@ var Breeding = {
         for (var j = 0; j < sow.btHistory.length; j++) {
           var item = sow.btHistory[j];
           var sameValue = Math.abs(Number(item.bt) - Number(bt)) <= 0.001;
-          if (String(item.date) === String(dateStr) && sameValue) {
+          if (String(item.date) === String(dateStr) && sameValue && (heatSign === undefined || (item.heatSign === true) === heatSign)) {
             sow.btHistory.splice(j, 1);
             break;
           }
@@ -363,11 +365,21 @@ var Breeding = {
   },
 
   // --- タップ削除 ---
-  confirmDeleteBT: async function(sowNo, dateStr, bt) {
+  confirmDeleteBT: async function(sowNo, dateStr, bt, heatSign) {
+    var ambiguous = [Breeding.list, PostMating.list, ReheatCheck.list].some(function(list) {
+      return list.some(function(sow) {
+        return String(sow.sowNo) === String(sowNo) && (sow.btHistory || []).filter(function(row) {
+          return row.date === dateStr && Math.abs(Number(row.bt) - Number(bt)) <= 0.001 && (heatSign === undefined || (row.heatSign === true) === heatSign);
+        }).length > 1;
+      });
+    });
+    if (ambiguous) { App.toast('同じ条件のBT記録が複数あります。対象を確認してください'); return; }
     if (!confirm('BT値 ' + bt + '（' + dateStr + '）を削除しますか？')) return;
     sowNo = String(sowNo);
-    if (!await OfflineSync.enqueueDurably('deleteBreedingRecord', [sowNo, dateStr, '', bt, ''], { applyLocal: function() {
-      Breeding.removeBTLocal(sowNo, dateStr, bt);
+    var args = [sowNo, dateStr, '', bt, ''];
+    if (typeof heatSign === 'boolean') args.push({ oldHeatSign: heatSign });
+    if (!await OfflineSync.enqueueDurably('deleteBreedingRecord', args, { applyLocal: function() {
+      Breeding.removeBTLocal(sowNo, dateStr, bt, heatSign);
       Breeding.render();
     } })) return;
     App.toast('削除しました');

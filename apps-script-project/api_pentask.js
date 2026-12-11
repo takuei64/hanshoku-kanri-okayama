@@ -116,7 +116,7 @@ function buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap) {
     currentRowsBySow[String(currentRows[cr].sowNo)] = currentRows[cr];
   }
 
-  // 分娩舎: 起点日の優先順位は分娩日 → 種付+114日の推定日 → ペン移動日
+  // 分娩舎: 今回の実分娩だけを起点にする。予定日・入舎日は子豚の日齢に使わない。
   var farrowingGroups = {};
   // 交配舎: 種付日を起点に母豚ワクチンを管理
   var breedingGroups = {};
@@ -127,29 +127,17 @@ function buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap) {
     var penKey = String(info.penNo);
 
     if (info.area === '分娩舎') {
+      var farrowStr = latestFarrowingMap[sowNo] || '';
+      var farrowingMateStr = latestMatingMap && latestMatingMap[sowNo] || '';
+      if (!farrowStr || (farrowingMateStr && farrowStr <= farrowingMateStr)) continue;
       if (!farrowingGroups[penKey]) {
         farrowingGroups[penKey] = {
-          penNo: info.penNo, sows: [], latestFarrowStr: '', estDueStr: '', oldestMoveStr: ''
+          penNo: info.penNo, sows: [], latestFarrowStr: ''
         };
       }
       var fg = farrowingGroups[penKey];
       fg.sows.push(String(sowNo));
-      var farrowStr = latestFarrowingMap[sowNo];
       if (farrowStr && farrowStr > fg.latestFarrowStr) fg.latestFarrowStr = farrowStr;
-
-      if (latestMatingMap && latestMatingMap[sowNo]) {
-        var mp = latestMatingMap[sowNo].split('-');
-        var due = new Date(Number(mp[0]), Number(mp[1]) - 1, Number(mp[2]));
-        due.setDate(due.getDate() + 114);
-        if (due <= today) {
-          var dueStr = toDateString(due);
-          if (dueStr > fg.estDueStr) fg.estDueStr = dueStr;
-        }
-      }
-      if (info.date instanceof Date) {
-        var moveStr = toDateString(info.date);
-        if (!fg.oldestMoveStr || moveStr < fg.oldestMoveStr) fg.oldestMoveStr = moveStr;
-      }
       continue;
     }
 
@@ -159,7 +147,7 @@ function buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap) {
     var latestFarrowStr = latestFarrowingMap[sowNo] || '';
     if (latestFarrowStr && latestFarrowStr > mateStr) continue;
     var currentRow = currentRowsBySow[String(sowNo)];
-    if (latestStatus[sowNo] && latestStatus[sowNo].status === '空胎') continue;
+    if (latestStatus[sowNo] && /^(空胎|流産)$/.test(latestStatus[sowNo].status)) continue;
     if (currentRow && currentRow.emptyDate && currentRow.emptyDate >= mateStr) continue;
 
     if (!breedingGroups[penKey]) {
@@ -173,7 +161,7 @@ function buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap) {
   var result = [];
   for (var farrowingPenKey in farrowingGroups) {
     var f = farrowingGroups[farrowingPenKey];
-    var farrowingStartStr = f.latestFarrowStr || f.estDueStr || f.oldestMoveStr;
+    var farrowingStartStr = f.latestFarrowStr;
     if (!farrowingStartStr) continue;
     var fp = farrowingStartStr.split('-');
     var farrowingStartDate = new Date(Number(fp[0]), Number(fp[1]) - 1, Number(fp[2]));
@@ -184,7 +172,7 @@ function buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap) {
       penNo: f.penNo,
       sows: f.sows.sort(function(a, b) { return (parseInt(a) || 0) - (parseInt(b) || 0); }),
       startDate: farrowingStartStr,
-      startSource: f.latestFarrowStr ? 'farrow' : (f.estDueStr ? 'estimated' : 'move'),
+      startSource: 'farrow',
       ageDays: farrowingAgeDays,
       dayLabel: '日齢',
       taskTypes: taskConfig.farrowingTypes.slice(),

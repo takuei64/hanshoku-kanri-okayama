@@ -151,6 +151,7 @@ function buildSowCardFromData_(sowNo, cardData) {
   // 種付履歴（＋母豚記録にない場合の基本情報構築）
   var matingData = cardData['種付'] || [];
   var makerColumn = typeof findHeaderColumn_ === 'function' ? findHeaderColumn_(matingData[0] || [], '精液メーカー') : 0;
+  var semenColumns = matingSemenColumns_(matingData[0] || []);
   var firstMatingDate = null;
   for (var i = 1; i < matingData.length; i++) {
     if (matingData[i][0] != sowNo) continue;
@@ -162,7 +163,10 @@ function buildSowCardFromData_(sowNo, cardData) {
     if (matingData[i][2]) details.push('再発情:' + matingData[i][2]);
     if (matingData[i][3]) details.push('流産:' + matingData[i][3]);
     if (makerColumn && matingData[i][makerColumn - 1]) details.push('メーカー:' + String(matingData[i][makerColumn - 1]).trim());
-    timeline.push({ date: toDateString(mateDate), event: '種付', detail: details.join(' / ') });
+    var matingEvent = { date: toDateString(mateDate), event: '種付', detail: details.join(' / ') };
+    var semen = matingSemenFromRow_(matingData[i], semenColumns);
+    if (semen) { matingEvent.semenCollectionDate = semen.semenCollectionDate; matingEvent.semenAgeDays = semen.semenAgeDays; }
+    timeline.push(matingEvent);
   }
 
   // 母豚記録に未登録の場合、種付記録から基本情報を構築

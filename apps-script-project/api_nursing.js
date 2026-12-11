@@ -274,6 +274,8 @@ function recordNursingEvent(sowNo, farrowDateStr, dateStr, eventType, count, cau
     var ss = getSpreadsheet();
     validateNursingCycle_(ss, input);
 
+    if (eventType === '死亡' || eventType === '里子出') validateNursingCountAvailable_(ss, input, eventType);
+
     var causeNorm = eventType === '死亡' ? (normalizeDeathCause_(cause) || 'その他') : '';
     var weight = (eventType === '死亡' && weightKg !== '' && weightKg !== undefined && weightKg !== null)
       ? Number(weightKg) : '';
@@ -305,19 +307,27 @@ function recordNursingEvent(sowNo, farrowDateStr, dateStr, eventType, count, cau
  * 21日齢時の離乳記録（離乳シートへ独立記録・母豚ステータス非連動）
  * 繁殖管理シート・母豚現在状況シートには一切触れない
  */
-function recordNursingWeaning(sowNo, dateStr, weanedCount, deathCount, memo, authToken) {
+function recordNursingWeaning(sowNo, dateStr, weanedCount, deathCount, memo, authToken, farrowDateStr) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
     lock.waitLock(10000);
-    var input = parseNursingInput_(sowNo, '', dateStr, weanedCount, 0);
+    var input = parseNursingInput_(sowNo, farrowDateStr || '', dateStr, weanedCount, 0);
     var deaths = parseEditableRecordCount_(deathCount, '死亡頭数', 0);
     var ss = getSpreadsheet(), sheet = ss.getSheetByName('離乳');
+    var cycle = nursingCycleForDate_(ss, input);
+    var memoStr = String(memo || '').trim();
+    var previous = findNursingWeaningInCycle_(sheet, input.sowNo, cycle);
+    if (previous) {
+      if (previous.date === toDateString(input.date) && previous.weaned === input.count && previous.deaths === deaths && previous.memo === memoStr) {
+        return { success: true, alreadyRecorded: true };
+      }
+      throw new Error('この分娩の離乳は登録済みです。母豚の履歴で内容を確認してください');
+    }
     if (!sheet) {
       markQueuedMutation_(); sheet = ss.insertSheet('離乳');
       sheet.getRange(1, 1, 1, 4).setValues([['母豚番号', '離乳日', '離乳頭数', 'ほ育中の死亡頭数']]);
     }
-    var memoStr = String(memo || '').trim();
     var columns = memoStr ? ensureNamedColumns_(sheet, { memo: ['メモ', '備考'] }) : {};
     appendNamedRecord_(sheet, [input.sowNo, input.date, input.count, deaths], columns, memoStr ? { memo: memoStr } : {});
     markSowHistoryDirty_(); invalidateInitialCache_();
@@ -337,17 +347,74 @@ function parseNursingInput_(sowNo, farrowDateStr, dateStr, count, minimum) {
 
 /** A delayed offline write must still refer to the recorded birth cycle for its event date. */
 function validateNursingCycle_(ss, input) {
-  var requested = toDateString(input.farrowDate), eventDate = toDateString(input.date);
-  if (!requested) throw new Error('対象の分娩日を確認してください');
+  if (!input.farrowDate) throw new Error('対象の分娩日を確認してください');
+  nursingCycleForDate_(ss, input);
+}
+
+/** Old queued weanings have no cycle argument; resolve their actual event date without changing them. */
+function nursingCycleForDate_(ss, input) {
+  var requested = input.farrowDate ? toDateString(input.farrowDate) : '', eventDate = toDateString(input.date);
   var sheet = ss.getSheetByName('分娩');
   var rows = sheet ? sheet.getDataRange().getValues() : [];
-  var latest = '';
+  var latest = '', next = '', birth = null;
   for (var i = 1; i < rows.length; i++) {
     if (normalizeSowNo(rows[i][0]) !== input.sowNo) continue;
     var date = toDateString(rows[i][1]);
-    if (date <= eventDate && date > latest) latest = date;
+    if (!date) continue;
+    if (date <= eventDate && date >= latest) { latest = date; birth = rows[i]; }
+    if (date > eventDate && (!next || date < next)) next = date;
   }
-  if (latest !== requested) throw new Error('対象の分娩記録が変更されたか、別の分娩周期です。分娩日と記録日を確認してください');
+  if (!latest) throw new Error('記録日以前の分娩記録が見つかりません。分娩日と記録日を確認してください');
+  if (requested && latest !== requested) throw new Error('対象の分娩記録が変更されたか、別の分娩周期です。分娩日と記録日を確認してください');
+  return { date: latest, nextDate: next, liveBorn: Math.max(0, (Number(birth[2]) || 0) - (Number(birth[3]) || 0)) };
+}
+
+function findNursingWeaningInCycle_(sheet, sowNo, cycle) {
+  if (!sheet) return null;
+  var rows = sheet.getDataRange().getValues();
+  var columns = namedColumns_(rows[0] || [], { memo: ['メモ', '備考'] });
+  for (var i = rows.length - 1; i >= 1; i--) {
+    if (normalizeSowNo(rows[i][0]) !== sowNo) continue;
+    var date = toDateString(rows[i][1]);
+    if (date < cycle.date || (cycle.nextDate && date >= cycle.nextDate)) continue;
+    return { date: date, weaned: Number(rows[i][2]) || 0, deaths: Number(rows[i][3]) || 0, memo: String(namedValue_(rows[i], columns, 'memo') || '').trim() };
+  }
+  return null;
+}
+
+/** Validate losses from the complete birth cycle, including legacy accidents, before either sheet is written. */
+function validateNursingCountAvailable_(ss, input, eventType) {
+  var cycle = nursingCycleForDate_(ss, input);
+  var base = cycle.liveBorn, fosterIn = 0, fosterOut = 0, deaths = 0, pairedDeaths = {};
+  var nursingSheet = ss.getSheetByName(NURSING_SHEET_NAME);
+  var rows = nursingSheet ? nursingSheet.getDataRange().getValues() : [];
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    if (normalizeSowNo(row[0]) !== input.sowNo) continue;
+    var farrow = toDateString(row[1]), date = toDateString(row[2]);
+    if (farrow ? farrow !== cycle.date : (!date || date < cycle.date || (cycle.nextDate && date >= cycle.nextDate))) continue;
+    var count = Number(row[4]) || 0, kind = String(row[3] || '');
+    if (kind === '群編成') base = count;
+    else if (kind === '里子入') fosterIn += count;
+    else if (kind === '里子出') fosterOut += count;
+    else if (kind === '死亡') {
+      deaths += count;
+      var key = date + '|' + count;
+      pairedDeaths[key] = (pairedDeaths[key] || 0) + 1;
+    }
+  }
+  var accidentSheet = ss.getSheetByName('ほ育事故');
+  var accidents = accidentSheet ? accidentSheet.getDataRange().getValues() : [];
+  for (var a = 1; a < accidents.length; a++) {
+    var accident = accidents[a], accidentDate = toDateString(accident[1]);
+    if (normalizeSowNo(accident[0]) !== input.sowNo || accidentDate < cycle.date || (cycle.nextDate && accidentDate >= cycle.nextDate)) continue;
+    var accidentCount = Number(accident[2]) || 0, accidentKey = accidentDate + '|' + accidentCount;
+    if (pairedDeaths[accidentKey] > 0) pairedDeaths[accidentKey]--;
+    else deaths += accidentCount;
+  }
+  var available = Math.max(0, base + fosterIn - fosterOut - deaths);
+  if (input.count > available) throw new Error(eventType + '頭数が記録上の残り' + available + '頭を超えています。群編成・里子・死亡の記録を確認してください');
+  return available;
 }
 
 /**

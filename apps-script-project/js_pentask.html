@@ -29,34 +29,83 @@ var PenTask = {
     return [];
   },
 
+  targetForSow: function(sow, area) {
+    if (!sow || /^(廃用|死亡|淘汰)$/.test(sow.status || sow.matingStatus || '')) return null;
+    var areaType = /^(ストール|交配舎|種付舎|繁殖舎)$/.test(area) ? 'breeding' : area === '分娩舎' ? 'farrowing' : '';
+    if (!areaType) return null;
+    var matingDate = sow.latestMatingDate || '';
+    var farrowDate = sow.latestFarrowingDate || '';
+    // 圏外で登録した実分娩も、同期前から同じ起点で扱う。
+    var nursing = typeof Nursing !== 'undefined' && Nursing.findItem ? Nursing.findItem(sow.sowNo) : null;
+    if (nursing && nursing.farrowDate > farrowDate) farrowDate = nursing.farrowDate;
+    var startDate;
+    if (areaType === 'farrowing') {
+      if (!farrowDate || (matingDate && farrowDate <= matingDate)) return null;
+      startDate = farrowDate;
+    } else {
+      if (!matingDate || (farrowDate && farrowDate > matingDate)) return null;
+      if (/^(空胎|流産)$/.test(sow.status || sow.matingStatus || '') || (sow.emptyDate && sow.emptyDate >= matingDate)) return null;
+      startDate = matingDate;
+    }
+    var age = Math.floor((Date.parse(App.today()) - Date.parse(startDate)) / 86400000);
+    if (!Number.isFinite(age) || age < 0 || age > (areaType === 'farrowing' ? 50 : 150)) return null;
+    return { areaType: areaType, startDate: startDate, startSource: areaType === 'farrowing' ? 'farrow' : 'mating', ageDays: age };
+  },
+
+  addTargetLocal: function(sowNo, penNo, target, previous) {
+    if (!target) return;
+    var pen = String(penNo), sn = String(sowNo);
+    var destination = PenTask.findPen(pen);
+    var startDate = destination && destination.startDate > target.startDate ? destination.startDate : target.startDate;
+    var age = Math.floor((Date.parse(App.today()) - Date.parse(startDate)) / 86400000);
+    var types = PenTask.getTaskTypes({ areaType: target.areaType });
+    if (!types.length && previous && previous.taskTypes) types = previous.taskTypes.slice();
+    var priorTasks = destination && destination.tasks || previous && previous.tasks || {};
+    var tasks = {};
+    types.forEach(function(type) {
+      var prior = priorTasks[type] || {};
+      var date = prior.date && prior.date >= startDate ? prior.date : '';
+      var dueDay = Object.prototype.hasOwnProperty.call(PenTask.dueDays, type) ? Number(PenTask.dueDays[type]) || 0 : Number(prior.dueDay) || 0;
+      tasks[type] = { date: date, state: date ? 'done' : dueDay > 0 && age >= dueDay ? 'overdue' : 'pending', dueDay: dueDay };
+    });
+    if (!destination) {
+      destination = { penNo: pen, sows: [] };
+      PenTask.list.push(destination);
+    }
+    destination.areaType = target.areaType;
+    destination.startDate = startDate;
+    destination.startSource = target.startSource;
+    destination.ageDays = age;
+    destination.dayLabel = target.areaType === 'breeding' ? '種付後' : '日齢';
+    destination.taskTypes = types.slice();
+    destination.tasks = tasks;
+    if (!destination.sows.some(function(no) { return String(no) === sn; })) destination.sows.push(sn);
+    destination.sows.sort(function(a, b) { return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0); });
+  },
+
+  refreshTargetsLocal: function() {
+    if (typeof SowLocation === 'undefined' || !Array.isArray(SowLocation.list)) return;
+    var previous = PenTask.list;
+    PenTask.list = [];
+    SowLocation.list.forEach(function(sow) {
+      var prior = previous.find(function(p) { return String(p.penNo) === String(sow.penNo); });
+      PenTask.addTargetLocal(sow.sowNo, sow.penNo, PenTask.targetForSow(sow, sow.area), prior);
+    });
+    PenTask.list.sort(function(a, b) {
+      if (a.areaType !== b.areaType) return a.areaType === 'farrowing' ? -1 : 1;
+      return (parseInt(a.penNo, 10) || 99999) - (parseInt(b.penNo, 10) || 99999);
+    });
+  },
+
   moveSowLocal: function(sowNo, penNo, area, dateStr, sow) {
     var sn = String(sowNo);
     var pen = String(penNo);
-    var areaType = /^(ストール|交配舎|種付舎|繁殖舎)$/.test(area) ? 'breeding' : area === '分娩舎' ? 'farrowing' : '';
-    // マスタが旧スナップショットにない場合も、既存行から作業種別を退避する。
-    var types = areaType ? PenTask.getTaskTypes({ areaType: areaType }).slice() : [];
+    var previous = PenTask.findPen(pen);
+    var target = PenTask.targetForSow(sow, area);
     PenTask.list.forEach(function(p) {
       p.sows = (p.sows || []).filter(function(no) { return String(no) !== sn; });
     });
-    var destination = PenTask.findPen(pen);
-    if (areaType && !destination) {
-      var matingDate = sow && sow.latestMatingDate;
-      if (sow && sow.latestFarrowingDate && matingDate && sow.latestFarrowingDate >= matingDate) matingDate = '';
-      var startDate = areaType === 'farrowing' ? ((sow && sow.latestFarrowingDate) || dateStr) : (matingDate || dateStr);
-      var age = Math.max(0, Math.floor((Date.parse(App.today()) - Date.parse(startDate)) / 86400000)) || 0;
-      var tasks = {};
-      types.forEach(function(type) {
-        var dueDay = PenTask.dueDays[type] || 0;
-        tasks[type] = { date: '', state: dueDay && age >= dueDay ? 'overdue' : 'pending', dueDay: dueDay };
-      });
-      destination = {
-        areaType: areaType, penNo: pen, sows: [], startDate: startDate,
-        startSource: areaType === 'farrowing' && sow && sow.latestFarrowingDate ? 'farrow' : areaType === 'breeding' && matingDate ? 'mating' : 'move',
-        ageDays: age, dayLabel: areaType === 'breeding' ? '種付後' : '日齢', taskTypes: types, tasks: tasks
-      };
-      PenTask.list.push(destination);
-    }
-    if (destination) destination.sows.push(sn);
+    PenTask.addTargetLocal(sn, pen, target, previous);
     // 作業はPen単位なので、移動元の実施済み履歴を移動先へコピーしない。
     PenTask.list = PenTask.list.filter(function(p) { return p.sows.length; });
     PenTask.list.sort(function(a, b) { return (parseInt(a.penNo, 10) || 99999) - (parseInt(b.penNo, 10) || 99999); });
@@ -108,6 +157,7 @@ var PenTask = {
   },
 
   render: function() {
+    PenTask.refreshTargetsLocal();
     var container = document.getElementById('pentask-list');
     var farrowingRows = [];
     var breedingRows = [];
@@ -122,8 +172,10 @@ var PenTask = {
   },
 
   openModal: function(penNo) {
-    PenTask.selectedPen = penNo;
+    PenTask.refreshTargetsLocal();
     var pen = PenTask.findPen(penNo);
+    if (!pen) { App.toast('今回の分娩・種付の記録がある作業対象ペンを選んでください'); return; }
+    PenTask.selectedPen = penNo;
     var dayText = pen && pen.areaType === 'breeding'
       ? '種付後' + pen.ageDays + '日'
       : '日齢' + (pen ? pen.ageDays : 0) + '日';
