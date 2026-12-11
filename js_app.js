@@ -5,6 +5,7 @@ var App = {
   dataLoaded: false,
   authToken: __authToken || '',
   penList: [],
+  sowMasterReadOnly: false,
   refreshing: false,
   snapshotKey: 'hanshoku-kanri-okayama-v1:data-snapshot',
 
@@ -32,11 +33,13 @@ var App = {
     document.addEventListener('click', App.prepareActionTap, true);
     document.addEventListener('touchend', App.prepareActionTap, true);
     var data = __initialData || {};
+    var masterReadOnly = typeof data.sowMasterReadOnly === 'boolean' ? data.sowMasterReadOnly : null;
     // Pending local inputs take priority over server-rendered initial data.
     OfflineSync.queue = OfflineSync.loadQueue();
     if (OfflineSync.hasUnresolved()) {
       try { data = JSON.parse(localStorage.getItem(App.snapshotKey)) || data; } catch (e) {}
     }
+    if (masterReadOnly !== null) data.sowMasterReadOnly = masterReadOnly;
     data = App.replaySnapshot(data);
     App.applyData(data, false, true);
     App.dataLoaded = true;
@@ -65,7 +68,14 @@ var App = {
     // キャッシュ済みデータで描画（サーバー呼出し不要）
     if (page === 'breeding') Breeding.render();
     if (page === 'pregcheck') PregCheck.render();
-    if (page === 'farrowing') { Farrowing.render(); Farrowing.renderAccidents(); }
+    if (page === 'farrowing') {
+      Farrowing.render(); Farrowing.renderAccidents();
+      if (typeof Nursing !== 'undefined') {
+        Nursing.updateSubTabBadge();
+        if (Nursing.activeSubTab === 'nursing') Nursing.render();
+      }
+      if (Farrowing.lotPanelOpen) Farrowing.ensureLotReportLoaded();
+    }
     if (page === 'weaning') Weaning.render();
     if (page === 'location') SowLocation.render();
     if (page === 'pentask') PenTask.render();
@@ -73,11 +83,24 @@ var App = {
   },
 
   applyData: function(data, render, preserveCards) {
+    if (typeof data.sowMasterReadOnly === 'boolean') App.sowMasterReadOnly = data.sowMasterReadOnly;
+    if (typeof Nursing !== 'undefined') Nursing.updateSowMasterAvailability();
     App.snapshotApplied = data.__offlineApplied || [];
     Breeding.list = data.morningList || [];
     PostMating.list = data.postMatingList || [];
     Farrowing.list = data.farrowingList || [];
     Farrowing.accidentList = data.accidentList || [];
+    if (typeof Nursing !== 'undefined') Nursing.list = data.nursingList || [];
+    if (typeof MatingPlan !== 'undefined') MatingPlan.setList(data.matingPlanList);
+    if (typeof SemenMaker !== 'undefined') {
+      if (Array.isArray(data.semenMakers)) SemenMaker.setList(data.semenMakers);
+      else SemenMaker.load();
+    }
+    if (!preserveCards) {
+      Farrowing.lotReport = data.matingLotReport || null;
+      var lotSelect = document.getElementById('lot-select');
+      if (lotSelect) lotSelect.options.length = 0;
+    }
     SowLocation.list = data.locationList || [];
     ReheatCheck.list = data.reheatCheckList || [];
     PregCheck.list = data.pregnancyCheckList || [];
@@ -105,6 +128,10 @@ var App = {
       farrowingList: Farrowing.list, accidentList: Farrowing.accidentList,
       locationList: SowLocation.list, reheatCheckList: ReheatCheck.list,
       pregnancyCheckList: PregCheck.list, penTaskList: PenTask.list, penList: App.penList,
+      nursingList: typeof Nursing !== 'undefined' ? Nursing.list : [],
+      matingPlanList: typeof MatingPlan !== 'undefined' ? MatingPlan.list : [],
+      semenMakers: typeof SemenMaker !== 'undefined' ? SemenMaker.load() : [],
+      sowMasterReadOnly: App.sowMasterReadOnly,
       penTaskConfig: {farrowingTypes:PenTask.farrowingTaskTypes, breedingTypes:PenTask.breedingTaskTypes, days:PenTask.dueDays},
       __offlineApplied: App.snapshotApplied || []
     }));
@@ -122,6 +149,7 @@ var App = {
   writeSnapshot: function(data) {
     // Cards have their own durable cache; avoid storing every full timeline twice.
     var snapshot = Object.assign({}, data); delete snapshot.sowCards;
+    snapshot.sowMasterReadOnly = App.sowMasterReadOnly;
     try {
       localStorage.setItem(App.snapshotKey, JSON.stringify(snapshot));
       localStorage.setItem(App.snapshotKey + '-time', new Date().toISOString());
@@ -188,7 +216,7 @@ var App = {
     if (status === '継続') return 'check';
     if (status === '妊娠鑑定済') return 'pregnant';
     if (String(status || '').indexOf('廃用') >= 0) return 'empty';
-    if (String(status || '').indexOf('空胎') >= 0) return 'empty';
+    if (String(status || '').indexOf('空胎') >= 0 || status === '流産') return 'empty';
     if (status === '種付待ち') return 'check';
     if (status === '通常') return 'mated';
     return 'done';
@@ -201,6 +229,21 @@ var App = {
     setTimeout(function() { el.classList.remove('show'); }, 2500);
   },
 
+  tapShieldUntil: 0,
+  actionGuards: {},
+  armTapShield: function(ms) { App.tapShieldUntil = Date.now() + (ms || 400); },
+  tapShielded: function() { return Date.now() < App.tapShieldUntil; },
+  tryAction: function(key, ms) {
+    if (App.tapShielded() || App.actionGuards[key]) return false;
+    App.actionGuards[key] = true;
+    setTimeout(function() { delete App.actionGuards[key]; }, ms || 450);
+    return true;
+  },
+  confirmAction: function(message) {
+    if (App.tapShielded() || !confirm(message)) return false;
+    App.armTapShield(450);
+    return true;
+  },
   isFormField: function(el) {
     return el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
   },
@@ -213,6 +256,9 @@ var App = {
   prepareActionTap: function(e) {
     var target = e.target;
     if (App.isFormField(target)) return;
+    if (e.type === 'click' && App.tapShielded()) {
+      e.preventDefault(); e.stopPropagation(); return;
+    }
     if (target && target.closest && target.closest('button,[onclick],.tab-bar button,.section-toggle,.list-item,.pen-tap,.bt-chip,.tl-delete')) {
       App.blurActiveElement();
     }

@@ -6,7 +6,7 @@
   var keyedLists = {
     morningList: 'sowNo', postMatingList: 'sowNo', farrowingList: 'sowNo',
     locationList: 'sowNo', reheatCheckList: 'sowNo', pregnancyCheckList: 'sowNo',
-    penTaskList: 'penNo'
+    penTaskList: 'penNo', nursingList: 'sowNo', semenMakers: 'name'
   };
   var own = function(value, key) { return Object.prototype.hasOwnProperty.call(value, key); };
   function copy(value) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }
@@ -47,6 +47,18 @@
         if (!own(newIndex, id)) removed.push(id);
         else {
           var patch = difference(oldIndex[id], newIndex[id], '');
+          if (patch && field === 'nursingList') {
+            // Nursing counters accumulate across simultaneous inputs. Keep the
+            // ordinary field values for compatibility, plus their per-input delta.
+            var before = oldIndex[id], after = newIndex[id];
+            patch.nursing = { cycle: String(before.farrowDate || ''), increments: {} };
+            if (before.farrowDate === after.farrowDate) {
+              ['deaths', 'fosterIn', 'fosterOut'].forEach(function(counter) {
+                var delta = (Number(after[counter]) || 0) - (Number(before[counter]) || 0);
+                if (delta) patch.nursing.increments[counter] = delta;
+              });
+            }
+          }
           if (patch) changed[id] = patch;
         }
       });
@@ -98,9 +110,18 @@
     if (!patch) return copy(latest);
     if (patch.kind === 'value') return copy(patch.value);
     if (patch.kind === 'object') {
+      // A queued input for a previous litter must not alter a newer litter.
+      if (patch.nursing && String(latest && latest.farrowDate || '') !== patch.nursing.cycle) return copy(latest);
       var result = object(latest) ? copy(latest) : {};
       patch.removed.forEach(function(key) { delete result[key]; });
       Object.keys(patch.fields).forEach(function(key) { assign(result, key, applyValue(result[key], patch.fields[key])); });
+      if (patch.nursing) {
+        Object.keys(patch.nursing.increments).forEach(function(counter) {
+          result[counter] = (Number(latest && latest[counter]) || 0) + patch.nursing.increments[counter];
+        });
+        var baseCount = result.groupCount !== null && result.groupCount !== undefined ? Number(result.groupCount) : Number(result.liveBorn);
+        result.currentCount = Math.max(0, (baseCount || 0) + (Number(result.fosterIn) || 0) - (Number(result.fosterOut) || 0) - (Number(result.deaths) || 0));
+      }
       return result;
     }
     var items = Array.isArray(latest) ? copy(latest) : [];

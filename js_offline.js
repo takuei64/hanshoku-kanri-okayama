@@ -86,12 +86,17 @@ var OfflineSync = {
     } catch (e) { this.storageAvailable = false; return false; }
   },
   createId: function() { return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : 'op-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2); },
-  enqueue: function(type, args, handlers) {
+  enqueue: function(type, args, handlers, meta) {
     this.queue = this.loadQueue();
     if (!this.storageAvailable) { App.toast('端末保存を確認できません。入力内容を保持して管理者へ連絡してください'); return null; }
     var latestTime = this.queue.reduce(function(t, item) { return Math.max(t, Date.parse(item.createdAt) || 0); }, 0);
     var before = App.prepareLocalMutation ? App.prepareLocalMutation() : null;
     var op = {id:this.createId(), type:type, args:args || [], createdAt:new Date(Math.max(Date.now(), latestTime + 1)).toISOString(), attempts:0, nextAttemptAt:0, state:'pending', error:'', errorKind:''};
+    if (type === 'recordMating' && meta) {
+      ['semenCollectionDate', 'semenAgeDays', 'semenMaker'].forEach(function(key) {
+        if (meta[key] !== undefined && meta[key] !== null) op[key] = meta[key];
+      });
+    }
     if (!this.persist(op)) { App.toast('端末保存できませんでした。入力内容を残しています'); this.updateStatus(); return null; }
     this.callbacks[op.id] = handlers || {};
     if (handlers && handlers.applyLocal) handlers.applyLocal();
@@ -99,10 +104,10 @@ var OfflineSync = {
     this.updateStatus(); setTimeout(function() { OfflineSync.process(); }, 0); return op.id;
   },
   // Screens wait for the local IDB commit and sync registration, never for a network request.
-  enqueueDurably: function(type, args, handlers) {
-    var key = type + ':' + JSON.stringify(args || []);
+  enqueueDurably: function(type, args, handlers, meta) {
+    var key = type + ':' + JSON.stringify([args || [], meta || null]);
     if (this.durableSubmissions[key]) return this.durableSubmissions[key];
-    var id = this.enqueue(type, args, handlers);
+    var id = this.enqueue(type, args, handlers, meta);
     if (!id) return Promise.resolve(null);
     var pending = Promise.resolve(this.reservations[id]).then(function() { return id; }).finally(function() {
       delete OfflineSync.durableSubmissions[key]; delete OfflineSync.reservations[id];
@@ -224,6 +229,13 @@ var OfflineSync = {
       OfflineSync.send(op);
     }).catch(function() { OfflineSync.checking=false; OfflineSync.networkState='server'; OfflineSync.updateStatus(); OfflineSync.schedule(15000); });
   },
+  operationPayload: function(op) {
+    var payload = {id:op.id, type:op.type, args:op.args, createdAt:op.createdAt};
+    if (op.type === 'recordMating') ['semenCollectionDate', 'semenAgeDays', 'semenMaker'].forEach(function(key) {
+      if (op[key] !== undefined && op[key] !== null) payload[key] = op[key];
+    });
+    return payload;
+  },
   send: function(op) {
     this.sending=true; var token=op.id + ':' + Date.now() + ':' + Math.random(); this.activeSendToken=token; this.updateStatus();
     var timer=setTimeout(function() { OfflineSync.retryOperation(op, token, '応答待ちがタイムアウトしました'); }, 25000);
@@ -238,7 +250,7 @@ var OfflineSync = {
       if (error && (error.authRequired || error.category === 'auth' || /認証|ログイン/.test(error.message || ''))) OfflineSync.authOperation(op, token, error.message);
       else if (error && (error.retryable === false || error.category === 'validation')) OfflineSync.failOperation(op, token, OfflineSync.errorText(error));
       else OfflineSync.retryOperation(op, token, OfflineSync.errorText(error));
-    }).executeQueuedOperation({id:op.id, type:op.type, args:op.args, createdAt:op.createdAt}, App.authToken);
+    }).executeQueuedOperation(this.operationPayload(op), App.authToken);
   },
   completeOperation: function(op, token, result) {
     if (this.activeSendToken !== token) return;
@@ -284,6 +296,9 @@ var OfflineSync = {
   },
   errorText: function(e) { return e && (e.message || String(e)) || '通信エラー'; },
   describeOperation: function(op) {
+    if (op.type === 'batchUpsertSowMaster') return '母豚マスター一括登録';
+    var newLabels = {saveSemenMakers:'精液メーカー設定',recordMatingPlan:'種付予定',deleteMatingPlan:'種付予定取消',recordNursingGroup:'哺乳群編成',recordNursingEvent:'哺乳記録',recordNursingWeaning:'哺乳終了・離乳',upsertSowMaster:'母豚マスター'};
+    if (newLabels[op.type]) return newLabels[op.type] + (op.type === 'saveSemenMakers' ? '' : ' No.' + String((op.args || [])[0] || ''));
     var labels={recordMovement:'移動',recordBTValue:'BT値',recordStatusChange:'状態変更',recordMating:'種付',recordFarrowing:'分娩',recordWeaning:'離乳',recordNursingAccident:'事故・死亡',recordPenTasks:'作業記録',deletePenTask:'作業取消',deleteBreedingRecord:'繁殖記録削除',deleteMatingRecord:'種付削除',deleteFarrowingRecord:'分娩削除',deleteWeaningRecord:'離乳削除',updateMatingRecord:'種付修正',updateFarrowingRecord:'分娩修正',updateWeaningRecord:'離乳修正',updateBTRecord:'BT値修正'};
     return (labels[op.type] || op.type)+' '+(/PenTask/.test(op.type)?'Pen ':'No.')+String((op.args || [])[0] || '');
   }

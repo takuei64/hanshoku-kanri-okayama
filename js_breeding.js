@@ -28,6 +28,7 @@ var Breeding = {
     if (item.kind === 'postmating') return { cls: 'type-postmating', label: '種後' };
     if (item.kind === 'reheat') return { cls: 'type-reheat', label: '再発チェック' };
     var reason = String(item.s.reason || '');
+    if (reason.indexOf('流産') >= 0) return { cls: 'type-empty', label: '流産' };
     if (reason.indexOf('空胎') >= 0) return { cls: 'type-empty', label: '空胎' };
     if (reason.indexOf('離乳') >= 0) return { cls: 'type-weaned', label: '離乳' };
     return { cls: 'type-rearing', label: '育成' };
@@ -36,6 +37,7 @@ var Breeding = {
   /** キャッシュ済みデータで描画（サーバー呼出し不要） */
   render: function() {
     App.setDateDefault('move-date');
+    MatingPlan.renderPanel();
 
     var container = document.getElementById('breeding-list');
     var merged = Breeding.buildMergedList();
@@ -50,8 +52,8 @@ var Breeding = {
 
     // 種別サマリー（凡例を兼ねる）
     var counts = {};
-    var order = ['離乳', '育成', '空胎', '種後', '再発チェック'];
-    var clsMap = { '離乳': 'type-weaned', '育成': 'type-rearing', '空胎': 'type-empty', '種後': 'type-postmating', '再発チェック': 'type-reheat' };
+    var order = ['離乳', '育成', '空胎', '流産', '種後', '再発チェック'];
+    var clsMap = { '離乳': 'type-weaned', '育成': 'type-rearing', '空胎': 'type-empty', '流産': 'type-empty', '種後': 'type-postmating', '再発チェック': 'type-reheat' };
     for (var m = 0; m < merged.length; m++) {
       var label = Breeding.typeInfo(merged[m]).label;
       counts[label] = (counts[label] || 0) + 1;
@@ -63,6 +65,7 @@ var Breeding = {
       }
     }
     html += '</div>';
+    var today = App.today();
 
     for (var i = 0; i < merged.length; i++) {
       var item = merged[i];
@@ -72,7 +75,8 @@ var Breeding = {
                  : item.kind === 'reheat' ? 'reheat-' + s.sowNo
                  : 'card-' + s.sowNo;
 
-      html += '<div class="card ' + t.cls + '" id="' + cardId + '">';
+      var planned = MatingPlan.isChecked(s.sowNo);
+      html += '<div class="card ' + t.cls + (planned ? ' plan-checked' : '') + '" id="' + cardId + '">';
       html += '<div class="card-header">';
       html += '<span class="sow-no">No.' + s.sowNo + ' <span class="type-chip ' + t.cls + '">' + t.label + '</span></span>';
       html += '<span class="pen-no">Pen ' + s.penNo + '</span>';
@@ -96,13 +100,17 @@ var Breeding = {
         html += '<div class="bt-history">';
         for (var j = 0; j < s.btHistory.length; j++) {
           var b = s.btHistory[j];
-          html += '<span class="bt-chip bt-deletable" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ')">' + (b.date || '').slice(5) + ' ' + b.bt + '</span>';
+          // 今日入力したBT値だけ枠の色を変え、どこまで入力したか一目で分かるようにする
+          var todayCls = String(b.date || '') === today ? ' bt-today' : '';
+          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ')">' + (b.date || '').slice(5) + ' ' + b.bt + '</span>';
         }
         html += '</div>';
       }
 
       html += '<div class="action-buttons">';
       html += '<button class="btn-bt" onclick="Breeding.openBTModal(\'' + s.sowNo + '\')">BT値</button>';
+      html += '<button class="btn-plan' + (planned ? ' on' : '') + '" onclick="MatingPlan.toggle(\'' + s.sowNo + '\',\'' + s.penNo + '\',\'' + t.label + '\')">' +
+        (planned ? '&#10003; 種付予定' : '種付チェック') + '</button>';
       if (item.kind === 'postmating') {
         html += '<button class="btn-mate" onclick="Breeding.openMatingModal(\'' + s.sowNo + '\')">追い種付</button>';
         html += '<button class="btn-done" onclick="PostMating.confirmDone(\'' + s.sowNo + '\')">測定終了</button>';
@@ -239,8 +247,12 @@ var Breeding = {
   openMatingModal: function(sowNo) {
     Breeding.pendingAction = { type: 'mating', sowNo: sowNo };
     document.getElementById('status-modal-title').textContent = '種付実施 No.' + sowNo;
-    document.getElementById('status-modal-desc').textContent = '種付シートにも追加されます';
+    document.getElementById('status-modal-desc').textContent = '種付シートに追加されます';
+    document.getElementById('status-semen-block').hidden = false;
     App.setDateDefault('status-date');
+    SemenCollection.bind('status-semen-chips', 'status-date');
+    SemenCollection.mount('status-semen-chips', document.getElementById('status-date').value, null);
+    if (typeof SemenMaker !== 'undefined') SemenMaker.open('status-maker-chips');
     App.showModal('status-modal');
   },
 
@@ -248,7 +260,8 @@ var Breeding = {
   openStatusModal: function(sowNo, status) {
     Breeding.pendingAction = { type: 'status', sowNo: sowNo, status: status };
     document.getElementById('status-modal-title').textContent = status + ' No.' + sowNo;
-    document.getElementById('status-modal-desc').textContent = 'チェック対象から外れます';
+    document.getElementById('status-modal-desc').textContent = status === '流産' ? '流産日を記録し、再種付けのチェック対象にします' : 'チェック対象から外れます';
+    document.getElementById('status-semen-block').hidden = true;
     App.setDateDefault('status-date');
     App.showModal('status-modal');
   },
@@ -258,19 +271,20 @@ var Breeding = {
     var action = Breeding.pendingAction;
     if (!action) return;
     var dateStr = document.getElementById('status-date').value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) { App.toast('記録日を確認してください'); return; }
     if (action.type === 'mating') {
+      var meta = SemenCollection.read('status-semen-chips');
+      var maker = SemenMaker.read('status-maker-chips');
+      meta = SemenMaker.withMaker(meta, maker);
       if (!await OfflineSync.enqueueDurably('recordMating', [action.sowNo, dateStr], {
         applyLocal: function() { Breeding.render(); }
-      })) return;
-      App.toast('種付実施を記録しました');
+      }, meta)) return;
+      App.toast('種付実施を記録しました' + SemenCollection.toastSuffix(meta) + SemenMaker.toastSuffix(maker));
     } else {
       if (!await OfflineSync.enqueueDurably('recordStatusChange', [action.sowNo, action.status, dateStr], { applyLocal: function() {
-      // ステータス変更のみチェック対象から外す。種付はリストに残す。
-      if (action.status === '廃用' && typeof SowLocation !== 'undefined' && SowLocation.removeSowLocal) {
-        SowLocation.removeSowLocal(action.sowNo);
-      } else {
-        Breeding.removeCard(action.sowNo);
-      }
+        if (action.status === '流産') Breeding.applyAbortionLocal(action.sowNo, dateStr);
+        else if (action.status === '廃用') SowLocation.removeSowLocal(action.sowNo);
+        else Breeding.removeCard(action.sowNo);
       } })) return;
       App.toast(action.status + ' を記録しました');
     }
@@ -278,7 +292,29 @@ var Breeding = {
     Breeding.pendingAction = null;
   },
 
-  /** 同じ母豚が複数区分に表示されていても、削除したBT値を全カードから消す */
+  /** 流産は再種付け対象へ移し、妊娠中の一覧から外す。 */
+  applyAbortionLocal: function(sowNo, dateStr) {
+    sowNo = String(sowNo);
+    var source = {};
+    var lists = [Breeding, SowLocation, PregCheck, PostMating, ReheatCheck, Farrowing];
+    lists.forEach(function(owner) {
+      owner.list.forEach(function(row) {
+        if (String(row.sowNo) === sowNo) {
+          Object.keys(row).forEach(function(key) { source[key] = row[key]; });
+          row.status = '流産';
+        }
+      });
+      if (owner !== SowLocation) owner.list = owner.list.filter(function(row) { return String(row.sowNo) !== sowNo; });
+    });
+    var days = Math.max(0, Math.round((new Date(App.today() + 'T00:00:00') - new Date(dateStr + 'T00:00:00')) / 86400000));
+    Breeding.list.push({ sowNo: sowNo, penNo: source.penNo || '不明',
+      reason: '流産 ' + days + '日目', status: '流産', group: 0, days: days,
+      reproductiveHistory: source.reproductiveHistory, btHistory: source.btHistory || [] });
+    if (App.currentPage === 'location') SowLocation.render();
+    if (App.currentPage === 'pregcheck') PregCheck.render();
+    if (App.currentPage === 'breeding') Breeding.render();
+  },
+
   removeBTLocal: function(sowNo, dateStr, bt) {
     sowNo = String(sowNo);
     var lists = [Breeding.list];
@@ -310,5 +346,224 @@ var Breeding = {
       Breeding.render();
     } })) return;
     App.toast('削除しました');
+  }
+};
+
+/**
+ * 今日の種付リスト（種付チェック）。
+ * 現場で今日打つ豚をピックアップするだけ。種付記録（実績）とは連携しない。
+ */
+var MatingPlan = {
+  list: [],
+  panelOpen: false,
+
+  esc: function(value) {
+    return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  },
+
+  setList: function(list) {
+    // 未送信操作は App の snapshot patch で順番どおり適用済み。
+    // ここで再生すると、その後の廃用で消したチェックを復活させてしまう。
+    MatingPlan.list = Array.isArray(list) ? list.slice() : [];
+  },
+
+  todayList: function() {
+    var today = App.today();
+    var seen = {};
+    var rows = MatingPlan.list.filter(function(r) {
+      var key = String(r.sowNo);
+      if (r.date !== today || seen[key]) return false;
+      seen[key] = true;
+      return true;
+    });
+    rows.sort(function(a, b) {
+      var penA = parseInt(a.penNo, 10) || 99999;
+      var penB = parseInt(b.penNo, 10) || 99999;
+      if (penA !== penB) return penA - penB;
+      return (parseInt(a.sowNo, 10) || 0) - (parseInt(b.sowNo, 10) || 0);
+    });
+    return rows;
+  },
+
+  isChecked: function(sowNo) {
+    var today = App.today();
+    sowNo = String(sowNo);
+    for (var i = 0; i < MatingPlan.list.length; i++) {
+      if (MatingPlan.list[i].date === today && String(MatingPlan.list[i].sowNo) === sowNo) return true;
+    }
+    return false;
+  },
+
+  toggle: async function(sowNo, penNo, kind) {
+    sowNo = String(sowNo);
+    var today = App.today();
+    var removing = MatingPlan.isChecked(sowNo);
+    var type = removing ? 'deleteMatingPlan' : 'recordMatingPlan';
+    var args = removing ? [sowNo, today] : [sowNo, String(penNo || ''), today, kind || ''];
+    // Keep both operations: a previous record may already be in flight in another
+    // tab or the service worker, so deleting its local queue entry is not safe.
+    if (!await OfflineSync.enqueueDurably(type, args, { applyLocal: function() {
+      MatingPlan.list = MatingPlan.list.filter(function(r) { return !(r.date === today && String(r.sowNo) === sowNo); });
+      if (!removing) MatingPlan.list.push({ date: today, sowNo: sowNo, penNo: String(penNo || ''), kind: kind || '', at: '' });
+      Breeding.render();
+    } })) return;
+    App.toast('No.' + sowNo + (removing ? ' を種付リストから外しました' : ' を種付リストに入れました'));
+  },
+
+  togglePanel: function() {
+    MatingPlan.panelOpen = !MatingPlan.panelOpen;
+    MatingPlan.renderPanel();
+  },
+
+  renderPanel: function() {
+    var label = document.getElementById('plan-toggle-label');
+    var body = document.getElementById('plan-body');
+    if (!label || !body || !body.style) return;
+    var rows = MatingPlan.todayList();
+    label.textContent = (MatingPlan.panelOpen ? '－ ' : '＋ ') + '今日の種付リスト（' + rows.length + '頭）';
+    body.style.display = MatingPlan.panelOpen ? 'block' : 'none';
+    if (!MatingPlan.panelOpen) return;
+    if (!rows.length) {
+      body.innerHTML = '<div class="plan-empty">まだありません。各カードの「種付チェック」で追加します。</div>';
+      return;
+    }
+    var html = '<table class="plan-table"><thead><tr><th>Pen</th><th>母豚No</th><th>区分</th><th></th></tr></thead><tbody>';
+    rows.forEach(function(r) {
+      html += '<tr><td>' + MatingPlan.esc(r.penNo) + '</td><td><strong>' + MatingPlan.esc(r.sowNo) + '</strong></td>' +
+        '<td>' + MatingPlan.esc(r.kind) + '</td>' +
+        '<td><button class="plan-remove" onclick="MatingPlan.toggle(\'' + MatingPlan.esc(r.sowNo) + '\',\'' + MatingPlan.esc(r.penNo) + '\',\'\')">外す</button></td></tr>';
+    });
+    html += '</tbody></table>';
+    body.innerHTML = html;
+  }
+};
+
+/** 種付日を0日齢として、当日〜14日前の精液採取日を選ぶ。 */
+var SemenCollection = {
+  MAX_AGE: 14,
+
+  parseIso: function(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!m) return null;
+    var year = Number(m[1]);
+    var month = Number(m[2]);
+    var day = Number(m[3]);
+    var ms = Date.UTC(year, month - 1, day);
+    var d = new Date(ms);
+    if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+    return ms;
+  },
+
+  formatIso: function(ms) {
+    var d = new Date(ms);
+    var month = d.getUTCMonth() + 1;
+    var day = d.getUTCDate();
+    return d.getUTCFullYear() + '-' + (month < 10 ? '0' : '') + month + '-' + (day < 10 ? '0' : '') + day;
+  },
+
+  addDays: function(iso, days) {
+    var ms = SemenCollection.parseIso(iso);
+    if (ms === null || !isFinite(Number(days))) return '';
+    return SemenCollection.formatIso(ms + Number(days) * 86400000);
+  },
+
+  datesForMating: function(matingDate) {
+    var list = [];
+    for (var age = 0; age <= SemenCollection.MAX_AGE; age++) {
+      var date = SemenCollection.addDays(matingDate, -age);
+      if (!date) return [];
+      list.push({
+        ageDays: age,
+        date: date,
+        label: age === 0 ? '当日' : (age + '日前')
+      });
+    }
+    return list;
+  },
+
+  toastSuffix: function(meta) {
+    if (!meta || !meta.semenCollectionDate) return '';
+    return '（精液' + meta.semenAgeDays + '日齢・採取' + String(meta.semenCollectionDate).slice(5) + '）';
+  },
+
+  renderHtml: function(matingDate, selectedAge) {
+    var dates = SemenCollection.datesForMating(matingDate);
+    if (!dates.length) {
+      return '<div class="semen-summary">種付日を選ぶと、採取日をボタンで選べます</div>';
+    }
+    var selected = null;
+    if (selectedAge === 0 || (selectedAge !== null && selectedAge !== undefined && selectedAge !== '')) {
+      selected = Number(selectedAge);
+    }
+    if (selected !== null && (isNaN(selected) || selected < 0 || selected > SemenCollection.MAX_AGE)) selected = null;
+    var summary = '未選択（空欄のまま記録できます）';
+    if (selected !== null) summary = '採取 ' + dates[selected].date + '（' + selected + '日齢）';
+    var html = '<div class="semen-summary">' + summary + '</div>';
+    for (var i = 0; i < dates.length; i++) {
+      var item = dates[i];
+      var on = selected === item.ageDays;
+      html += '<button type="button" class="semen-chip' + (on ? ' selected' : '') + '" data-age="' + item.ageDays + '">';
+      html += item.label + '<small>' + item.date.slice(5).replace('-', '/') + '・' + item.ageDays + '日齢</small>';
+      html += '</button>';
+    }
+    return html;
+  },
+
+  mount: function(containerId, matingDate, selectedAge) {
+    var container = document.getElementById(containerId);
+    if (!container) return;
+    var dates = SemenCollection.datesForMating(matingDate);
+    var age = null;
+    if (selectedAge === 0 || (selectedAge !== null && selectedAge !== undefined && selectedAge !== '')) {
+      age = Number(selectedAge);
+    }
+    if (!dates.length || age === null || isNaN(age) || age < 0 || age > SemenCollection.MAX_AGE) age = null;
+    container.setAttribute('data-mating-date', dates.length ? String(matingDate) : '');
+    container.setAttribute('data-age-days', age === null ? '' : String(age));
+    container.innerHTML = SemenCollection.renderHtml(matingDate, age);
+  },
+
+  read: function(containerId) {
+    var container = document.getElementById(containerId);
+    if (!container) return null;
+    var ageAttr = container.getAttribute('data-age-days');
+    if (ageAttr === null || ageAttr === '') return null;
+    var age = Number(ageAttr);
+    var mating = container.getAttribute('data-mating-date') || '';
+    var date = SemenCollection.addDays(mating, -age);
+    if (!date || age < 0 || age > SemenCollection.MAX_AGE || Math.floor(age) !== age) return null;
+    return { semenCollectionDate: date, semenAgeDays: age };
+  },
+
+  bind: function(containerId, dateInputId) {
+    var container = document.getElementById(containerId);
+    var input = document.getElementById(dateInputId);
+    if (!container || container.getAttribute('data-semen-bound') === '1') return;
+    container.setAttribute('data-semen-bound', '1');
+    container.addEventListener('click', function(e) {
+      var node = e.target;
+      var btn = null;
+      while (node && node !== container) {
+        if (node.getAttribute && node.getAttribute('data-age') !== null) { btn = node; break; }
+        node = node.parentNode;
+      }
+      if (!btn) return;
+      var age = Number(btn.getAttribute('data-age'));
+      var current = container.getAttribute('data-age-days');
+      var next = current !== '' && Number(current) === age ? null : age;
+      var mating = input ? input.value : container.getAttribute('data-mating-date');
+      SemenCollection.mount(containerId, mating, next);
+    });
+    if (input && input.getAttribute('data-semen-bound') !== '1') {
+      input.setAttribute('data-semen-bound', '1');
+      var sync = function() {
+        var selected = container.getAttribute('data-age-days');
+        SemenCollection.mount(containerId, input.value, selected === '' || selected === null ? null : Number(selected));
+      };
+      input.addEventListener('change', sync);
+      input.addEventListener('input', sync);
+    }
   }
 };

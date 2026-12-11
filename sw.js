@@ -2,14 +2,14 @@
 
 importScripts('./pwa-config.js', './sync-store.js', './auth-client.js');
 
-const CACHE_NAME = 'breeding-okayama-pwa-v7-background-auth';
+const CACHE_NAME = 'breeding-okayama-pwa-v8-kibi-v165';
 const BASE_PATH = '/hanshoku-kanri-okayama/';
 const APP_SHELL = [
   '', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'breeding.css', 'pwa.css', 'pwa-config.js', 'sync-store.js', 'auth-client.js', 'pwa-runtime.js',
   'pwa-hooks.js', 'js_snapshot.js', 'js_offline.js', 'js_app.js', 'js_breeding.js', 'js_postmating.js',
   'js_reheatcheck.js', 'js_pregcheck.js', 'js_farrowing.js', 'js_weaning.js',
-  'js_sow.js', 'js_pentask.js'
+  'js_sow.js', 'js_pentask.js', 'js_nursing.js', 'js_semenmaker.js'
 ].map(function(path) { return BASE_PATH + path; });
 
 self.addEventListener('install', function(event) {
@@ -58,6 +58,14 @@ self.addEventListener('fetch', function(event) {
     return cached || fetch(new Request(request, { cache: 'no-store' }));
   }));
 });
+
+function backgroundOperationPayload(op) {
+  var payload = {id:op.id, type:op.type, args:op.args, createdAt:op.createdAt};
+  if (op.type === 'recordMating') ['semenCollectionDate', 'semenAgeDays', 'semenMaker'].forEach(function(key) {
+    if (op[key] !== undefined && op[key] !== null) payload[key] = op[key];
+  });
+  return payload;
+}
 
 async function backendCall(method, args, token, timeoutMs) {
   var url = new URL(self.OKAYAMA_APP_CONFIG.backendUrl);
@@ -146,7 +154,7 @@ async function runBackgroundSync() {
     try {
       // Always reload the token: a foreground login may have renewed it.
       token = await self.PwaSyncStore.getToken();
-      response = await backendCall('executeQueuedOperation', [{ id: op.id, type: op.type, args: op.args, createdAt: op.createdAt }], token, Number(self.OKAYAMA_APP_CONFIG.backgroundRequestTimeoutMs) || 30000);
+      response = await backendCall('executeQueuedOperation', [backgroundOperationPayload(op)], token, Number(self.OKAYAMA_APP_CONFIG.backgroundRequestTimeoutMs) || 30000);
     } catch (error) {
       op.state = 'pending'; op.errorCategory = 'network'; op.error = '通信待ちです';
       await saveBackgroundOperation(op);
