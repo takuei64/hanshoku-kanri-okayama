@@ -101,6 +101,94 @@ function environment() {
 const op = (id = 'operation_test_001', type = 'recordBTValue', args = ['TEST-ONLY', 38.5, '2026-10-09']) => ({ id, type, args });
 const call = (api, operation) => api.executeQueuedOperation(operation, 'mock-only');
 
+test('BT heat sign is a separate named cell, preserves occupied columns, and replays only once', () => {
+  const env = environment(), api = env.createApi();
+  const rows = env.sheets['繁殖管理'].rows;
+  rows[0].push('existing memo');
+  rows.push([new Date(2026, 11, 10), 'OTHER', '', 29, '', 'keep this']);
+  const heat = op('operation_heat_001', 'recordBTValue', ['TEST-ONLY', 38, '2026-12-11', true]);
+  assert.equal(call(api, heat).success, true);
+  assert.equal(call(env.createApi(), heat).duplicate, true);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], ['date', 'sow', 'pen', 'bt', 'status', 'existing memo', '発情兆候']);
+  assert.equal(rows[1][5], 'keep this');
+  assert.equal(rows[2][3], 38);
+  assert.equal(typeof rows[2][3], 'number');
+  assert.equal(rows[2][6], '♥');
+  const changed = op(heat.id, heat.type, ['TEST-ONLY', 38, '2026-12-11', false]);
+  assert.equal(call(api, changed).code, 'OPERATION_ID_CONFLICT');
+  assert.equal(rows.length, 3);
+});
+
+test('legacy BT payload hashes and blank heat-sign records remain compatible; invalid flags never write', () => {
+  const env = environment(), api = env.createApi();
+  const legacy = op('operation_heat_old');
+  const oldHash = crypto.createHash('sha256').update(JSON.stringify([legacy.type, legacy.args])).digest('hex');
+  assert.equal(api.queuedOperationFingerprint_(legacy), oldHash);
+  assert.equal(call(api, legacy).success, true);
+  assert.equal(env.sheets['繁殖管理'].rows[0].length, 5);
+  assert.equal(call(api, op('operation_heat_false', 'recordBTValue', ['TEST-ONLY', 39, '2026-12-11', false])).success, true);
+  assert.equal(env.sheets['繁殖管理'].rows[0].length, 5);
+  const before = env.sheets['繁殖管理'].rows.length;
+  assert.equal(call(api, op('operation_heat_bad', 'recordBTValue', ['TEST-ONLY', 39, '2026-12-11', 'true'])).errorKind, 'permanent');
+  assert.equal(api.recordBTValue('TEST-ONLY', 39, '2026-12-11', 'mock-only', 'true').success, false);
+  assert.equal(env.sheets['繁殖管理'].rows.length, before);
+});
+
+test('heat signs survive current-status JSON, source rebuild, old BT edits, and both history readers', () => {
+  const env = environment(), api = env.createApi();
+  // Exercise actual index maintenance, rather than the write-only test doubles.
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'apps-script-project/api_breeding.js'), 'utf8'), api);
+  const ss = api.getSpreadsheet();
+  env.sheets['繁殖管理'].rows.push([new Date(2026, 11, 1), 'TEST-ONLY', '1', '', '']);
+  api.ensureCurrentStatusSheet_(ss);
+  const today = api.toDateString(new Date());
+  assert.equal(call(api, op('operation_heat_roundtrip', 'recordBTValue', ['TEST-ONLY', 38, today, true])).success, true);
+  let current = api.getCurrentStatusRows_(ss).find(row => row.sowNo === 'TEST-ONLY');
+  assert.equal(current.btHistory.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(current.btHistory[0])), {date: today, bt: 38, heatSign: true});
+  assert.equal(api.parseBreedingData_(env.sheets['繁殖管理'].rows, {'1':'繁殖舎'}).btMap['TEST-ONLY'][0].heatSign, true);
+  assert.equal(api.deriveCurrentStatusRows_(ss).find(row => row.sowNo === 'TEST-ONLY').btHistory[0].heatSign, true);
+  assert.equal(api.updateBTRecord('TEST-ONLY', today, 38, today, 39, 'mock-only').success, true);
+  assert.equal(env.sheets['繁殖管理'].rows.at(-1)[5], '♥');
+  current = api.getCurrentStatusRows_(ss).find(row => row.sowNo === 'TEST-ONLY');
+  assert.equal(current.btHistory[0].bt, 39);
+  assert.equal(current.btHistory[0].heatSign, true);
+  const direct = api.getSowCardDirect_(ss, 'TEST-ONLY').timeline.find(row => row._bt === 39);
+  assert.equal(direct.heatSign, true);
+  assert.match(direct.detail, /BT 39 ♥/);
+  const heatColumn = api.btHeatSignColumn_(env.sheets['繁殖管理'].rows[0]);
+  const indexed = api.sowHistBreedingEvent_(env.sheets['繁殖管理'].rows.at(-1), 3, heatColumn);
+  assert.equal(indexed.heatSign, true);
+  assert.equal(indexed.detail, direct.detail);
+});
+
+test('a first heat-sign append after history was cached is reflected through delta loading', () => {
+  const env = environment(), api = env.createApi();
+  const values = new Map();
+  const cache = {
+    get: key => values.get(key) || null,
+    getAll: keys => Object.fromEntries(keys.filter(key => values.has(key)).map(key => [key, values.get(key)])),
+    put: (key, value) => values.set(key, value),
+    putAll: records => Object.entries(records).forEach(([key, value]) => values.set(key, value)),
+    remove: key => values.delete(key)
+  };
+  api.CacheService.getScriptCache = () => cache;
+  // Authentication was already covered separately; these cache contents are for history only.
+  api.requireAuth_ = () => {};
+  api.Utilities.getUuid = () => 'history-heat-generation';
+  api.LockService.getScriptLock = () => ({waitLock() {}, tryLock() {return true;}, releaseLock() {}});
+  env.sheets['繁殖管理'].rows.push([new Date(2026, 11, 10), 'TEST-ONLY', '1', 37, '']);
+  const before = api.getSowCardFromIndex_('TEST-ONLY');
+  assert.equal(before.timeline[0].heatSign, undefined);
+  assert.equal(call(api, op('operation_heat_delta', 'recordBTValue', ['TEST-ONLY', 38, '2026-12-11', true])).success, true);
+  const after = api.getSowCardFromIndex_('TEST-ONLY');
+  assert.equal(after.timeline.length, 2);
+  assert.equal(after.timeline[0].heatSign, undefined);
+  assert.equal(after.timeline[1].heatSign, true);
+  assert.match(after.timeline[1].detail, /BT 38 ♥/);
+});
+
 test('lost response, timeout retry, application restart: the same operation writes once', () => {
   const env = environment();
   let api = env.createApi();

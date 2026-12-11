@@ -182,6 +182,60 @@ test('BT, task completion and cancellation persist without server callbacks', as
   assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['recordBTValue', 'recordPenTasks', 'deletePenTask']);
 });
 
+test('manual BT heat sign is stored with the same reading and resets for the next sow', async () => {
+  const env = screens();
+  env.c.Breeding.openBTModal('42');
+  assert.equal(env.node('bt-heat-sign').getAttribute('aria-pressed'), 'false');
+  env.c.Breeding.toggleHeatSign();
+  assert.equal(env.node('bt-heat-sign').getAttribute('aria-pressed'), 'true');
+  env.fill({ 'bt-value': 40, 'bt-date': '2026-10-09' });
+  await env.c.Breeding.submitBT();
+  const restarted = screens({ saved: env.saved });
+  for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) {
+    assert.deepEqual(copy(restarted.c[name].list[0].btHistory[0]), { date: '2026-10-09', bt: 40, heatSign: true });
+  }
+  assert.deepEqual(copy(restarted.c.OfflineSync.queue[0].args), ['42', 40, '2026-10-09', true]);
+  assert.match(env.node('breeding-list').innerHTML, /aria-label="発情兆候あり"/);
+  env.c.Breeding.openBTModal('43');
+  assert.equal(env.c.Breeding.heatSignSelected, false);
+  assert.equal(env.node('bt-heat-sign').getAttribute('aria-pressed'), 'false');
+  env.c.Breeding.toggleHeatSign();
+  env.c.Breeding.toggleHeatSign();
+  env.fill({ 'bt-value': 40, 'bt-date': '2026-10-09' });
+  await env.c.Breeding.submitBT();
+  assert.deepEqual(copy(env.c.OfflineSync.queue[1].args), ['43', 40, '2026-10-09']);
+});
+
+test('failed durable BT save keeps the selected heat sign and does not change histories', async () => {
+  const env = screens({ failSave: true });
+  env.c.Breeding.openBTModal('42');
+  env.c.Breeding.toggleHeatSign();
+  env.fill({ 'bt-value': 40, 'bt-date': '2026-10-09' });
+  const before = env.snapshot();
+  await env.c.Breeding.submitBT();
+  assert.deepEqual(env.snapshot(), before);
+  assert.equal(env.c.Breeding.heatSignSelected, true);
+  assert.equal(env.node('bt-heat-sign').getAttribute('aria-pressed'), 'true');
+  assert.equal(env.hidden.includes('bt-modal'), false);
+});
+
+test('editing the date and value of a BT reading preserves its heat sign locally and in cached history', async () => {
+  const env = screens();
+  const record = { event: '繁殖管理', date: '2026-10-08', _bt: 40, _penNo: '', _status: '', heatSign: true, detail: 'BT 40 ♥' };
+  env.c.SowCard.currentData = { info: { sowNo: '42' }, currentPen: '2', timeline: [copy(record)] };
+  env.c.SowCard.editOriginal = copy(record);
+  env.c.SowCard.editIndex = 0;
+  env.fill({ 'history-edit-date': '2026-10-09', 'history-edit-bt': 41 });
+  await env.c.SowCard.submitEdit();
+  const cached = env.c.SowCard.loadCached('42').timeline[0];
+  assert.equal(cached.heatSign, true);
+  assert.equal(cached._bt, 41);
+  assert.match(cached.detail, /BT 41 ♥/);
+  for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) assert.equal(env.c[name].list[0].btHistory[0].heatSign, true);
+  assert.deepEqual(copy(env.c.OfflineSync.queue[0].args), ['42', '2026-10-08', 40, '2026-10-09', 41]);
+  assert.equal((env.node('card-result').innerHTML.match(/aria-label="発情兆候あり"/g) || []).length, 1);
+});
+
 test('cached card edits and deletes work offline and are not reintroduced after reopening', async () => {
   const env = screens();
   const data = { info: { sowNo: '42' }, currentPen: '2', timeline: [
