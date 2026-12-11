@@ -117,9 +117,7 @@ for (const [name, submit] of Object.entries(routes)) {
       assert.equal(state.c.Weaning.getList().length, 1);
       assert.deepEqual(copy(state.c.PenTask.findPen('2').sows), ['43']);
       const destination = state.c.PenTask.findPen('100');
-      assert.deepEqual(copy(destination.sows), ['42']);
-      assert.equal(destination.tasks['鉄剤'].state, 'pending');
-      assert.equal(destination.tasks['ワクチン'], undefined, 'source Pen completion must not follow sow');
+      assert.equal(destination, null, 'moving a pregnant sow does not create piglet ages or tasks before actual farrowing');
       assert.equal(state.c.OfflineSync.queue[0].type, 'recordMovement');
       assert.deepEqual(copy(state.c.OfflineSync.queue[0].args), ['42', '100', '2026-10-09']);
     }
@@ -140,6 +138,7 @@ test('離乳同時移動 updates destination task target and persists after rest
   const env = screens();
   env.c.SowLocation.list[0].area = '分娩舎';
   env.c.SowLocation.list[0].penNo = '100';
+  env.c.SowLocation.list[0].latestFarrowingDate = '2026-10-01';
   env.c.PenTask.list[0].areaType = 'farrowing';
   env.c.PenTask.list[0].penNo = '100';
   env.c.Weaning.selectedSow = '42';
@@ -152,7 +151,7 @@ test('離乳同時移動 updates destination task target and persists after rest
   assert.equal(row.latestMoveDate, '2026-10-09');
   assert.equal(restarted.c.Weaning.getList().length, 0);
   assert.equal(restarted.c.Breeding.list[0].penNo, '6');
-  assert.deepEqual(copy(restarted.c.PenTask.findPen('6').sows), ['42']);
+  assert.equal(restarted.c.PenTask.findPen('6'), null, 'weaned sow has no pregnancy task cycle until its next mating');
   assert.equal(restarted.c.Farrowing.list.length, 0);
   assert.equal(restarted.c.OfflineSync.queue[0].type, 'recordWeaning');
 });
@@ -161,7 +160,7 @@ test('existing destination Pen task completions stay at their Pen; past move can
   const env = screens();
   env.c.PenTask.list.push({ penNo: '100', areaType: 'farrowing', sows: ['44'], tasks: { '鉄剤': { state: 'done', date: '2026-10-08' } } });
   await routes['繁殖上部'](env);
-  assert.deepEqual(copy(env.c.PenTask.findPen('100').sows), ['44', '42']);
+  assert.deepEqual(copy(env.c.PenTask.findPen('100').sows), ['44'], 'unfarrowed incoming sow is not a piglet task target');
   assert.equal(env.c.PenTask.findPen('100').tasks['鉄剤'].state, 'done');
   env.c.SowLocation.applyMovementLocal('42', '2', '2026-10-05');
   assert.equal(env.c.SowLocation.list[0].penNo, '100');
@@ -232,7 +231,7 @@ test('editing the date and value of a BT reading preserves its heat sign locally
   assert.equal(cached._bt, 41);
   assert.match(cached.detail, /BT 41 ♥/);
   for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) assert.equal(env.c[name].list[0].btHistory[0].heatSign, true);
-  assert.deepEqual(copy(env.c.OfflineSync.queue[0].args), ['42', '2026-10-08', 40, '2026-10-09', 41]);
+  assert.deepEqual(copy(env.c.OfflineSync.queue[0].args), ['42', '2026-10-08', 40, '2026-10-09', 41, { oldHeatSign: true, oldPenNo: '', oldStatus: '', heatSign: true }]);
   assert.equal((env.node('card-result').innerHTML.match(/aria-label="発情兆候あり"/g) || []).length, 1);
 });
 
@@ -405,6 +404,15 @@ test('maker badges provide names as well as colors, and master ear labels are re
   assert.match(env.node('card-result').innerHTML, /&lt;img/);
 });
 
+test('retirement reason is escaped in history and cannot offer an unsynchronized deletion', () => {
+  const env = screens();
+  const status = '廃用（その他：脚に"痛み"<あり>）';
+  env.c.SowCard.render({ info: { sowNo: '42' }, timeline: [{event:'繁殖管理',date:'2026-10-09',detail:status,_status:status}] });
+  const html = env.node('card-result').innerHTML;
+  assert.match(html, /&quot;痛み&quot;&lt;あり&gt;/);
+  assert.doesNotMatch(html, /SowCard.confirmDelete|tl-delete/);
+});
+
 test('late month report reply cannot replace cached data after a local mutation and marks refresh necessary', () => {
   const env = screens();
   env.c.navigator.onLine = true;
@@ -470,10 +478,61 @@ test('retirement removes new lists and loading a snapshot does not replay an old
   await env.c.MatingPlan.toggle('42', '2', '育成');
   env.c.SowLocation.actionSowNo = '42';
   await env.c.SowLocation.actionRetire();
+  await env.c.SowLocation.submitRetirement();
   const restored = screens({ saved: env.saved });
   restored.c.MatingPlan.setList(copy(restored.c.MatingPlan.list));
   assert.equal(restored.c.MatingPlan.list.length, 0); assert.equal(restored.c.Nursing.list.length, 0);
   assert.deepEqual(restored.c.OfflineSync.queue.map(op => op.type), ['recordMatingPlan', 'recordStatusChange']);
+});
+
+test('retirement defaults to today and 老産; chosen date and other reason survive durable storage', async () => {
+  const env = screens();
+  env.c.SowLocation.openRetirement('42');
+  assert.equal(env.node('retirement-date').value, '2026-10-09');
+  assert.equal(env.node('retirement-reason').value, '老産');
+  assert.equal(env.node('retirement-other-group').style.display, 'none');
+  env.fill({ 'retirement-date': '2026-10-08', 'retirement-reason': 'その他', 'retirement-other': '食欲低下' });
+  env.c.SowLocation.updateRetirementReason();
+  assert.equal(env.node('retirement-other').required, true);
+  let confirmation = '';
+  env.c.confirm = message => { confirmation = message; return true; };
+  await env.c.SowLocation.submitRetirement();
+  assert.match(confirmation, /No\.42/); assert.match(confirmation, /2026-10-08/); assert.match(confirmation, /食欲低下/);
+  assert.deepEqual(env.c.OfflineSync.queue[0].args, ['42', '廃用（その他：食欲低下）', '2026-10-08']);
+  assert.equal(screens({ saved: env.saved }).c.SowLocation.list.length, 0);
+  assert.ok(env.hidden.includes('retirement-modal'));
+  env.c.SowLocation.openRetirement('43');
+  assert.equal(env.node('retirement-date').value, '2026-10-09');
+  assert.equal(env.node('retirement-reason').value, '老産');
+  assert.equal(env.node('retirement-other').value, '');
+});
+
+test('retirement rejects missing/future dates and missing/overlong other reasons before confirming', async () => {
+  for (const values of [
+    { 'retirement-date': '' }, { 'retirement-date': '2026-10-10' }, { 'retirement-date': '2026-02-30' },
+    { 'retirement-reason': 'その他', 'retirement-other': ' ' },
+    { 'retirement-reason': 'その他', 'retirement-other': 'あ'.repeat(201) }
+  ]) {
+    const env = screens(); env.c.SowLocation.openRetirement('42'); env.fill(values);
+    env.c.confirm = () => assert.fail('invalid retirement must not reach confirmation');
+    await env.c.SowLocation.submitRetirement();
+    assert.equal(env.c.OfflineSync.queue.length, 0); assert.equal(env.c.SowLocation.list.length, 1);
+    assert.equal(env.hidden.includes('retirement-modal'), false);
+  }
+});
+
+test('cancelled or failed retirement keeps the form and animal unchanged', async () => {
+  for (const failSave of [false, true]) {
+    const env = screens({ failSave }); env.c.SowLocation.openRetirement('42');
+    env.fill({ 'retirement-date': '2026-10-08', 'retirement-reason': '四肢故障' });
+    env.c.confirm = () => failSave;
+    await env.c.SowLocation.submitRetirement();
+    assert.equal(env.c.OfflineSync.queue.length, 0); assert.equal(env.c.SowLocation.list.length, 1);
+    assert.equal(env.node('retirement-date').value, '2026-10-08');
+    assert.equal(env.node('retirement-reason').value, '四肢故障');
+    assert.equal(env.hidden.includes('retirement-modal'), false);
+    assert.equal(env.node('retirement-submit').disabled, false);
+  }
 });
 
 test('older or same-day farrowing input preserves nursing events and group counts', () => {
@@ -574,3 +633,123 @@ test('GitHub Pages and Apps Script screen implementations match', async () => {
     assert.equal(gas, source, name);
   }
 });
+
+test('BT zero, negative, non-numeric values and impossible dates never enter the offline queue', async () => {
+  for (const [value, date] of [['0', '2026-10-09'], ['-1', '2026-10-09'], ['40x', '2026-10-09'], ['40', '2026-02-30']]) {
+    const env = screens();
+    env.c.Breeding.openBTModal('42');
+    env.fill({ 'bt-value': value, 'bt-date': date });
+    const before = env.snapshot();
+    await env.c.Breeding.submitBT();
+    assert.equal(env.c.OfflineSync.queue.length, 0);
+    assert.deepEqual(env.snapshot(), before);
+    assert.equal(env.hidden.includes('bt-modal'), false);
+    assert.ok(env.notices.length);
+  }
+});
+
+test('BT history can remove a heat sign without changing another same-day same-value reading', async () => {
+  const env = screens();
+  const heat = { event: '繁殖管理', date: '2026-10-08', _bt: 40, _penNo: '', _status: '', heatSign: true, detail: 'BT 40 ♥' };
+  const plain = { ...heat, heatSign: false, detail: 'BT 40' };
+  env.c.SowCard.currentData = { info: { sowNo: '42' }, currentPen: '2', timeline: [copy(heat), copy(plain)] };
+  for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) env.c[name].list[0].btHistory = [{ date: heat.date, bt: 40, heatSign: true }, { date: heat.date, bt: 40 }];
+  env.c.SowCard.openEdit(0);
+  assert.equal(env.node('history-edit-heat').getAttribute('aria-pressed'), 'true');
+  env.c.SowCard.toggleEditHeatSign();
+  env.fill({ 'history-edit-date': '2026-10-09', 'history-edit-bt': 41 });
+  await env.c.SowCard.submitEdit();
+  const readings = env.c.SowCard.loadCached('42').timeline;
+  assert.equal(readings.length, 2);
+  assert.equal(readings[0]._bt, 40);
+  assert.equal(readings[1]._bt, 41);
+  assert.notEqual(readings[1].heatSign, true);
+  assert.equal(env.c.OfflineSync.queue[0].args[5].oldHeatSign, true);
+  assert.equal(env.c.OfflineSync.queue[0].args[5].heatSign, false);
+  for (const name of ['Breeding', 'PostMating', 'ReheatCheck']) {
+    assert.equal(env.c[name].list[0].btHistory.length, 2);
+    assert.ok(env.c[name].list[0].btHistory.some(row => row.bt === 40 && row.heatSign !== true));
+    assert.ok(env.c[name].list[0].btHistory.some(row => row.bt === 41 && row.heatSign !== true));
+  }
+});
+
+test('indistinguishable BT duplicates are refused locally before edit or delete is queued', async () => {
+  const env = screens();
+  const record = { event: '繁殖管理', date: '2026-10-08', _bt: 40, _penNo: '', _status: '', heatSign: true, detail: 'BT 40 ♥' };
+  env.c.SowCard.currentData = { info: { sowNo: '42' }, timeline: [copy(record), copy(record)] };
+  env.c.SowCard.openEdit(0);
+  await env.c.SowCard.confirmDelete('42', record.date, '', 40, '', true);
+  env.c.Breeding.list[0].btHistory = [{ date: record.date, bt: 40, heatSign: true }, { date: record.date, bt: 40, heatSign: true }];
+  await env.c.Breeding.confirmDeleteBT('42', record.date, 40, true);
+  assert.equal(env.c.OfflineSync.queue.length, 0);
+  assert.equal(env.c.Breeding.list[0].btHistory.length, 2);
+  assert.equal(env.notices.length, 3);
+  assert.ok(env.notices.every(message => /複数/.test(message)));
+});
+
+test('mating edits reject a date before collection and show recalculated age in offline history', async () => {
+  const env = screens();
+  const record = { event: '種付', date: '2026-10-09', detail: 'メーカー:全農デュロック', semenCollectionDate: '2026-10-07', semenAgeDays: 2 };
+  env.c.SowCard.currentData = { info: { sowNo: '42' }, timeline: [copy(record)] };
+  env.c.SowCard.openEdit(0);
+  env.fill({ 'history-edit-date': '2026-10-06' });
+  await env.c.SowCard.submitEdit();
+  assert.equal(env.c.OfflineSync.queue.length, 0);
+  assert.match(env.notices.at(-1), /精液採取日以降/);
+  env.fill({ 'history-edit-date': '2026-10-10' });
+  await env.c.SowCard.submitEdit();
+  const saved = env.c.SowCard.loadCached('42').timeline[0];
+  assert.equal(saved.semenCollectionDate, '2026-10-07');
+  assert.equal(saved.semenAgeDays, 3);
+  assert.match(env.node('card-result').innerHTML, /精液3日齢/);
+});
+
+for (const route of ['breeding', 'common']) {
+  test(`${route}: an offline mating starts the current pen-task cycle and survives restart`, async () => {
+    for (const status of ['空胎', '']) {
+      const env = screens(), sow = env.c.SowLocation.list[0];
+      sow.latestMatingDate = status ? '2026-09-01' : '';
+      sow.status = status;
+      sow.emptyDate = status ? '2026-10-01' : '';
+      env.c.PenTask.list = [];
+      if (route === 'breeding') {
+        env.c.Breeding.openMatingModal('42');
+        await env.c.Breeding.confirmStatus();
+      } else {
+        env.c.Mating.open('42');
+        await env.c.Mating.submit();
+      }
+      for (const state of [env, screens({ saved: env.saved })]) {
+        const savedSow = state.c.SowLocation.findSow('42');
+        assert.equal(savedSow.latestMatingDate, '2026-10-09');
+        assert.equal(savedSow.status, '通常');
+        assert.equal(savedSow.emptyDate, '');
+        const pen = state.c.PenTask.findPen('2');
+        assert.equal(pen.startDate, '2026-10-09');
+        assert.equal(pen.startSource, 'mating');
+        assert.equal(pen.ageDays, 0);
+        assert.deepEqual(copy(pen.sows), ['42']);
+        assert.equal(pen.tasks['ワクチン'].state, 'pending');
+        assert.equal(state.c.OfflineSync.queue[0].type, 'recordMating');
+      }
+    }
+  });
+  test(`${route}: backdated mating preserves newer current location and task cycle`, async () => {
+    const env = screens(), sow = env.c.SowLocation.list[0];
+    sow.latestMatingDate = '2026-10-08';
+    sow.status = '通常';
+    env.c.PenTask.refreshTargetsLocal();
+    const before = copy({ sow, pens: env.c.PenTask.list });
+    if (route === 'breeding') {
+      env.c.Breeding.openMatingModal('42'); env.fill({ 'status-date': '2026-10-07' });
+      await env.c.Breeding.confirmStatus();
+    } else {
+      env.c.Mating.open('42'); env.fill({ 'mating-date': '2026-10-07' });
+      await env.c.Mating.submit();
+    }
+    assert.deepEqual(copy({ sow, pens: env.c.PenTask.list }), before);
+    const restarted = screens({ saved: env.saved });
+    assert.deepEqual(copy({ sow: restarted.c.SowLocation.findSow('42'), pens: restarted.c.PenTask.list }), before);
+    assert.equal(env.c.OfflineSync.queue[0].args[1], '2026-10-07');
+  });
+}

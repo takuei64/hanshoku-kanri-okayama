@@ -5,7 +5,7 @@ const namespace = 'hanshoku-kanri-okayama-v1';
 const snapshotKey = namespace + ':data-snapshot';
 const snapshot = {
   morningList: ['900', '901'].map((sowNo, i) => ({ sowNo, penNo: String(i + 1), reason: '育成', status: '', btHistory: [] })),
-  locationList: ['900', '901'].map((sowNo, i) => ({ sowNo, penNo: String(i + 1), area: '繁殖舎', latestMoveDate: '2026-10-01', status: '', info: '育成' })),
+  locationList: ['900', '901'].map((sowNo, i) => ({ sowNo, penNo: String(i + 1), area: '繁殖舎', latestMoveDate: '2026-10-01', latestMatingDate: '2026-10-02', status: '', info: '種付後' })),
   postMatingList: [], farrowingList: [], accidentList: [], reheatCheckList: [], pregnancyCheckList: [], penTaskList: [],
   nursingList: ['900', '901'].map(sowNo => ({ sowNo, penNo: '1', area: '繁殖舎', farrowDate: '2026-10-01', ageDays: 8,
     totalBorn: 12, stillBorn: 0, liveBorn: 12, groupCount: null, fosterIn: 0, fosterOut: 0, deaths: 0, currentCount: 12, events: [], weaning: null })),

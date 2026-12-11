@@ -257,7 +257,35 @@
     </div>
   </div>
 
-  <!-- 死亡・廃用登録モーダル -->
+  <!-- 廃用登録モーダル -->
+  <div class="modal-overlay" id="retirement-modal">
+    <div class="modal-content" style="position:relative">
+      <button class="modal-close" aria-label="閉じる" onclick="App.hideModal('retirement-modal')">&times;</button>
+      <div class="modal-title">廃用登録 <span id="retirement-sow-label"></span></div>
+      <div class="form-group">
+        <label for="retirement-date">廃用日</label>
+        <input type="date" id="retirement-date" required>
+      </div>
+      <div class="form-group">
+        <label for="retirement-reason">理由</label>
+        <select id="retirement-reason" onchange="SowLocation.updateRetirementReason()">
+          <option value="老産">老産</option>
+          <option value="突然死">突然死</option>
+          <option value="四肢故障">四肢故障</option>
+          <option value="成績不良">成績不良</option>
+          <option value="子豚を噛み殺す">子豚を噛み殺す</option>
+          <option value="その他">その他</option>
+        </select>
+      </div>
+      <div class="form-group" id="retirement-other-group" style="display:none">
+        <label for="retirement-other">その他の内容</label>
+        <input type="text" id="retirement-other" maxlength="200" placeholder="理由を入力">
+      </div>
+      <button class="submit-btn" style="background:#7f1d1d" id="retirement-submit" onclick="SowLocation.submitRetirement()">内容を確認して登録</button>
+    </div>
+  </div>
+
+  <!-- 子豚死亡登録モーダル -->
   <div class="modal-overlay" id="death-modal">
     <div class="modal-content" style="position:relative">
       <button class="modal-close" onclick="App.hideModal('death-modal')">&times;</button>
@@ -425,7 +453,7 @@
   <div class="modal-content" style="position:relative">
     <button class="modal-close" onclick="App.hideModal('nursing-group-modal')">&times;</button>
     <div class="modal-title">群編成 <span id="ng-sow-label"></span></div>
-    <div class="modal-note">初期3〜4日の出し入れが落ち着くまで何度でも修正できます（最新が反映されます）。</div>
+    <div class="modal-note">開始頭数＋里子入−里子出−死亡で現在頭数を計算します。今回の分娩以降の記録は、群編成の登録日前の分も含みます。開始頭数・サイズの修正は最新の登録内容を反映します。</div>
     <div class="form-row">
       <div class="form-group" style="flex:1">
         <label>記録日</label>

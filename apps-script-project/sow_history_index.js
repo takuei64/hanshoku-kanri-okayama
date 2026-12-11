@@ -9,7 +9,7 @@
  *  - 返す内容は従来の getSowCard と同じ形・同じ並び。うまくいかないときは従来の読み方に戻す。
  *  - 通常の閲覧・起動ではDriveへの書き出しを行わない。
  */
-var SOW_HIST_PREFIX = 'okayama_sh4:';   // 発情兆候を含む履歴へ更新するため旧キャッシュを分ける
+var SOW_HIST_PREFIX = 'okayama_sh5:';   // 精液採取日・日齢を含む履歴へ更新するため旧キャッシュを分ける
 var SOW_HIST_META_KEY = SOW_HIST_PREFIX + 'm';
 var SOW_HIST_GEN_KEY = SOW_HIST_PREFIX + 'g';
 var SOW_HIST_DIRTY_KEY = SOW_HIST_PREFIX + 'd';
@@ -71,12 +71,15 @@ function sowHistBreedingEvent_(row, rowNo, heatCol) {
   return event;
 }
 
-function sowHistMatingEvent_(row, rowNo, makerCol) {
+function sowHistMatingEvent_(row, rowNo, makerCol, semenColumns) {
   var details = [];
   if (row[2]) details.push('再発情:' + row[2]);
   if (row[3]) details.push('流産:' + row[3]);
   if (makerCol && row[makerCol - 1]) details.push('メーカー:' + String(row[makerCol - 1]).trim());
-  return { date: toDateString(row[1]), event: '種付', detail: details.join(' / '), _t: 1, _r: rowNo };
+  var event = { date: toDateString(row[1]), event: '種付', detail: details.join(' / '), _t: 1, _r: rowNo };
+  var semen = matingSemenFromRow_(row, semenColumns);
+  if (semen) { event.semenCollectionDate = semen.semenCollectionDate; event.semenAgeDays = semen.semenAgeDays; }
+  return event;
 }
 
 function sowHistFarrowingEvent_(row, rowNo) {
@@ -104,7 +107,7 @@ function sowHistWeaningEvent_(row, rowNo) {
 }
 
 /** 1行をその母豚のJSONに足す。 */
-function sowHistAddRow_(entry, sheetName, row, rowNo, makerCol, heatCol) {
+function sowHistAddRow_(entry, sheetName, row, rowNo, makerCol, heatCol, semenColumns) {
   if (sheetName === '母豚記録') {
     // 従来どおり、母豚記録は最初に見つかった行を使う
     if (!entry.info) {
@@ -119,7 +122,7 @@ function sowHistAddRow_(entry, sheetName, row, rowNo, makerCol, heatCol) {
       entry.penAt = d.getTime();
     }
   } else if (sheetName === '種付') {
-    entry.tl.push(sowHistMatingEvent_(row, rowNo, makerCol));
+    entry.tl.push(sowHistMatingEvent_(row, rowNo, makerCol, semenColumns));
     var m = row[1];
     if (m instanceof Date && (entry.fm === null || m.getTime() < entry.fm)) entry.fm = m.getTime();
   } else if (sheetName === '分娩') {
@@ -309,13 +312,17 @@ function buildSowHistoryIndex_(ss) {
   var rows = {};
   var makerCol = 0;
   var heatCol = 0;
+  var semenColumns = null;
   var masterColumns = [0, 1, 2, 3];
   for (var s = 0; s < SOW_HIST_SHEETS.length; s++) {
     var name = SOW_HIST_SHEETS[s];
     var sheet = ss.getSheetByName(name);
     var data = sheet && sheet.getLastRow() > 0 ? sheet.getDataRange().getValues() : [];
     rows[name] = data.length;   // 読んだ行数（読んでいる間に増えた行は次の追記反映で拾う）
-    if (name === '種付') makerCol = data.length ? findHeaderColumn_(data[0] || [], MATING_MAKER_HEADER) : 0;
+    if (name === '種付') {
+      makerCol = data.length ? findHeaderColumn_(data[0] || [], MATING_MAKER_HEADER) : 0;
+      semenColumns = matingSemenColumns_(data[0] || []);
+    }
     if (name === '繁殖管理') heatCol = btHeatSignColumn_(data[0]);
     var farrowingColumns = name === '分娩' ? namedColumns_(data[0] || [], FARROWING_FIELDS) : null;
     if (name === '母豚記録') masterColumns = sowMasterColumns_(data[0] || []);
@@ -326,12 +333,12 @@ function buildSowHistoryIndex_(ss) {
       var entry = entries[key] || (entries[key] = sowHistNewEntry_());
       var row = name === '母豚記録' ? masterColumns.map(function(column) { return data[i][column]; }) : data[i];
       if (farrowingColumns) row = canonicalFarrowingRow_(row, farrowingColumns);
-      sowHistAddRow_(entry, name, row, i + 1, makerCol, heatCol);
+      sowHistAddRow_(entry, name, row, i + 1, makerCol, heatCol, semenColumns);
     }
   }
   var keys = Object.keys(entries);
   var now = Date.now();
-  var meta = { gen: gen, at: now, checked: now, rows: rows, maker: makerCol, heat: heatCol, masterColumns: masterColumns, sows: keys, big: [], n: 0 };
+  var meta = { gen: gen, at: now, checked: now, rows: rows, maker: makerCol, heat: heatCol, semen: semenColumns, masterColumns: masterColumns, sows: keys, big: [], n: 0 };
   var packed = sowHistPack_(entries, keys, meta);
   meta.n = packed.n;
   var stored = true;
@@ -389,9 +396,13 @@ function sowHistApplyDelta_(ss, meta) {
         var values = sh.getRange(from, 1, lastRows[sn] - from + 1, width).getValues();
         var mc = meta.maker || 0;
         var hc = meta.heat || 0;
+        var sc = meta.semen || null;
         if (sn === '種付') {
-          mc = findHeaderColumn_(sh.getRange(1, 1, 1, width).getValues()[0], MATING_MAKER_HEADER);
+          var matingHeader = sh.getRange(1, 1, 1, width).getValues()[0];
+          mc = findHeaderColumn_(matingHeader, MATING_MAKER_HEADER);
+          sc = matingSemenColumns_(matingHeader);
           meta.maker = mc;
+          meta.semen = sc;
         }
         if (sn === '繁殖管理') {
           hc = btHeatSignColumn_(sh.getRange(1, 1, 1, width).getValues()[0]);
@@ -405,7 +416,7 @@ function sowHistApplyDelta_(ss, meta) {
           var farrowingColumns = namedColumns_(sh.getRange(1, 1, 1, width).getValues()[0], FARROWING_FIELDS);
           values = values.map(function(row) { return canonicalFarrowingRow_(row, farrowingColumns); });
         }
-        deltas.push({ name: sn, from: from, values: values, makerCol: mc, heatCol: hc });
+        deltas.push({ name: sn, from: from, values: values, makerCol: mc, heatCol: hc, semenColumns: sc });
       }
       // 影響する束だけ読む
       var idSet = {};
@@ -434,7 +445,7 @@ function sowHistApplyDelta_(ss, meta) {
             known[key] = true;
             newKeys.push(key);
           }
-          sowHistAddRow_(entry, dl.name, dl.values[q], dl.from + q, dl.makerCol, dl.heatCol);
+          sowHistAddRow_(entry, dl.name, dl.values[q], dl.from + q, dl.makerCol, dl.heatCol, dl.semenColumns);
         }
       }
       var out = {};

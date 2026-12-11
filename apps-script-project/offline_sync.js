@@ -134,20 +134,20 @@ function validateQueuedOperation_(operation) {
     recordNursingAccident: [3, 6],
     recordPenTasks: 3,
     deletePenTask: 3,
-    deleteBreedingRecord: 5,
+    deleteBreedingRecord: [5, 6],
     deleteMatingRecord: 2,
     deleteFarrowingRecord: 4,
     deleteWeaningRecord: 4,
     updateMatingRecord: 3,
     updateFarrowingRecord: 7,
     updateWeaningRecord: 7,
-    updateBTRecord: 5,
+    updateBTRecord: [5, 6],
     saveSemenMakers: 1,
     recordMatingPlan: 4,
     deleteMatingPlan: 2,
     recordNursingGroup: 6,
     recordNursingEvent: 8,
-    recordNursingWeaning: 5,
+    recordNursingWeaning: [5, 6],
     upsertSowMaster: 4,
     batchUpsertSowMaster: 1
   };
@@ -165,7 +165,7 @@ function validateQueuedOperation_(operation) {
     deletePenTask: [2], deleteBreedingRecord: [1], deleteMatingRecord: [1], deleteFarrowingRecord: [1], deleteWeaningRecord: [1],
     updateMatingRecord: [1, 2], updateFarrowingRecord: [1, 4], updateWeaningRecord: [1, 4], updateBTRecord: [1, 3],
     recordMatingPlan: [2], deleteMatingPlan: [1], recordNursingGroup: [1, 2],
-    recordNursingEvent: [1, 2], recordNursingWeaning: [1], upsertSowMaster: operation.args[1] ? [1] : []
+    recordNursingEvent: [1, 2], recordNursingWeaning: operation.args.length === 6 ? [1, 5] : [1], upsertSowMaster: operation.args[1] ? [1] : []
   };
   for (var i = 0; i < dateColumns[type].length; i++) {
     var dateText = String(operation.args[dateColumns[type][i]] || '');
@@ -174,6 +174,14 @@ function validateQueuedOperation_(operation) {
   }
   if (type === 'recordBTValue' && (!isFinite(Number(operation.args[1])) || Number(operation.args[1]) <= 0)) return 'BT値を確認してください';
   if (type === 'recordBTValue' && operation.args.length === 4 && typeof operation.args[3] !== 'boolean') return '発情兆候を確認してください';
+  if ((type === 'updateBTRecord' || type === 'deleteBreedingRecord') && operation.args.length === 6) {
+    var selector = operation.args[5];
+    if (!selector || typeof selector !== 'object' || Array.isArray(selector)) return '修正対象の記録を確認してください';
+    if (typeof selector.oldHeatSign !== 'boolean') return '修正前の発情兆候を確認してください';
+    if (selector.heatSign !== undefined && typeof selector.heatSign !== 'boolean') return '発情兆候を確認してください';
+    if (selector.oldPenNo !== undefined && typeof selector.oldPenNo !== 'string') return '修正前のペンNoを確認してください';
+    if (selector.oldStatus !== undefined && typeof selector.oldStatus !== 'string') return '修正前の状態を確認してください';
+  }
   if (type === 'recordMovement' && !String(operation.args[1] || '').trim()) return '移動先PENを確認してください';
   if (type === 'recordStatusChange' && !String(operation.args[1] || '').trim()) return '状態を確認してください';
   if (type === 'recordFarrowing' || type === 'recordWeaning' || type === 'recordNursingAccident') {
@@ -237,6 +245,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
       if (args.length === 6) return recordNursingAccident(args[0], args[1], args[2], authToken, args[3], args[4], args[5]);
       return recordNursingAccident(args[0], args[1], args[2], authToken);
     case 'recordNursingWeaning':
+      if (args.length === 6) return recordNursingWeaning(args[0], args[1], args[2], args[3], args[4], authToken, args[5]);
       return recordNursingWeaning(args[0], args[1], args[2], args[3], args[4], authToken);
     case 'recordNursingGroup':
       return recordNursingGroup(args[0], args[1], args[2], args[3], args[4], args[5], authToken);
@@ -257,6 +266,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     case 'deletePenTask':
       return deletePenTask(args[0], args[1], args[2], authToken);
     case 'deleteBreedingRecord':
+      if (args.length === 6) return deleteBreedingRecord(args[0], args[1], args[2], args[3], args[4], authToken, args[5]);
       return deleteBreedingRecord(args[0], args[1], args[2], args[3], args[4], authToken);
     case 'deleteMatingRecord':
       return deleteMatingRecord(args[0], args[1], authToken);
@@ -271,6 +281,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     case 'updateWeaningRecord':
       return updateWeaningRecord(args[0], args[1], args[2], args[3], args[4], args[5], args[6], authToken);
     case 'updateBTRecord':
+      if (args.length === 6) return updateBTRecord(args[0], args[1], args[2], args[3], args[4], authToken, args[5]);
       return updateBTRecord(args[0], args[1], args[2], args[3], args[4], authToken);
   }
   return { success: false, error: '未対応の保存処理です' };

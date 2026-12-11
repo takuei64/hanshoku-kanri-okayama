@@ -167,14 +167,61 @@ var SowLocation = {
     SowLocation.openDeathModal(SowLocation.actionSowNo);
   },
 
-  actionRetire: async function() {
+  actionRetire: function() {
     App.hideModal('loc-action-sheet');
-    var sowNo = SowLocation.actionSowNo;
-    if (!confirm('No.' + sowNo + ' を廃用にしますか？')) return;
-    if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, '廃用', App.today()], {
-      applyLocal: function() { SowLocation.removeSowLocal(sowNo); }
-    })) return;
-    App.toast('廃用を記録しました');
+    SowLocation.openRetirement(SowLocation.actionSowNo);
+  },
+
+  retirementSowNo: null,
+  retirementSaving: false,
+  retirementReasons: ['老産', '突然死', '四肢故障', '成績不良', '子豚を噛み殺す', 'その他'],
+
+  openRetirement: function(sowNo) {
+    if (SowLocation.retirementSaving) return;
+    SowLocation.retirementSowNo = String(sowNo);
+    document.getElementById('retirement-sow-label').textContent = 'No.' + sowNo;
+    document.getElementById('retirement-date').value = App.today();
+    document.getElementById('retirement-date').max = App.today();
+    document.getElementById('retirement-reason').value = '老産';
+    document.getElementById('retirement-other').value = '';
+    SowLocation.updateRetirementReason();
+    App.showModal('retirement-modal');
+  },
+
+  updateRetirementReason: function() {
+    var other = document.getElementById('retirement-reason').value === 'その他';
+    document.getElementById('retirement-other-group').style.display = other ? 'block' : 'none';
+    document.getElementById('retirement-other').required = other;
+  },
+
+  submitRetirement: async function() {
+    if (SowLocation.retirementSaving) return;
+    var sowNo = SowLocation.retirementSowNo;
+    var dateStr = document.getElementById('retirement-date').value;
+    var parsed = Date.parse(dateStr + 'T00:00:00Z');
+    var reason = document.getElementById('retirement-reason').value;
+    var detail = document.getElementById('retirement-other').value.trim();
+    if (!sowNo) { App.toast('母豚番号を確認してください'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== dateStr) {
+      App.toast('廃用日を入力してください'); return;
+    }
+    if (dateStr > App.today()) { App.toast('廃用日は今日以前の日付にしてください'); return; }
+    if (SowLocation.retirementReasons.indexOf(reason) < 0) { App.toast('廃用理由を選択してください'); return; }
+    if (reason === 'その他' && (!detail || detail.length > 200)) { App.toast('その他の内容を200文字以内で入力してください'); return; }
+    var label = reason === 'その他' ? reason + '：' + detail : reason;
+    if (!confirm('No.' + sowNo + '\n廃用日：' + dateStr + '\n理由：' + label + '\nこの内容で廃用を登録しますか？')) return;
+    SowLocation.retirementSaving = true;
+    document.getElementById('retirement-submit').disabled = true;
+    try {
+      if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, '廃用（' + label + '）', dateStr], {
+        applyLocal: function() { SowLocation.removeSowLocal(sowNo); }
+      })) return;
+      App.hideModal('retirement-modal');
+      App.toast('廃用を記録しました');
+    } finally {
+      SowLocation.retirementSaving = false;
+      document.getElementById('retirement-submit').disabled = false;
+    }
   },
 
   removeSowLocal: function(sowNo) {
@@ -218,30 +265,11 @@ var SowLocation = {
       }
     }
     if (!penNo || penNo === '未登録') { App.toast('ペンが未登録です'); return; }
-    // PenTask.list に該当ペンが無ければ追加（分娩舎以外も記録可能にする）
-    var found = false;
-    for (var j = 0; j < PenTask.list.length; j++) {
-      if (String(PenTask.list[j].penNo) === String(penNo)) { found = true; break; }
-    }
-    if (!found) {
-      var isBreeding = area === 'ストール' || area === '交配舎' || area === '種付舎' || area === '繁殖舎';
-      var areaType = isBreeding ? 'breeding' : 'farrowing';
-      var taskTypes = PenTask.getTaskTypes({ areaType: areaType });
-      if (!taskTypes.length) { App.toast('作業マスタが未設定です'); return; }
-      var tasks = {};
-      for (var k = 0; k < taskTypes.length; k++) {
-        tasks[taskTypes[k]] = { date: '', state: 'pending', dueDay: PenTask.dueDays[taskTypes[k]] || 0 };
-      }
-      PenTask.list.push({
-        areaType: areaType,
-        penNo: penNo,
-        sows: [String(sowNo)],
-        startDate: '',
-        ageDays: 0,
-        dayLabel: isBreeding ? '種付後' : '日齢',
-        taskTypes: taskTypes.slice(),
-        tasks: tasks
-      });
+    // 現在地から開く場合も、作業一覧と同じ実分娩・種付の条件を使う。
+    PenTask.refreshTargetsLocal();
+    if (!PenTask.findPen(penNo)) {
+      App.toast(area === '分娩舎' ? '今回の分娩記録がある母豚だけが子豚作業の対象です' : '現在の種付記録がある母豚だけが作業の対象です');
+      return;
     }
     PenTask.openModal(penNo);
   },
@@ -424,8 +452,8 @@ var SowCard = {
           html += '<span class="tl-detail">精液' + SowCard.esc(t.semenAgeDays) + '日齢（採取 ' + SowCard.esc(t.semenCollectionDate) + '）</span>';
         }
         if (editable) html += '<span class="tl-edit-hint">修正</span>';
-        if (t.event === '繁殖管理') {
-          html += '<span class="tl-delete" onclick="event.stopPropagation();SowCard.confirmDelete(\'' + data.info.sowNo + '\',\'' + (t.date || '') + '\',\'' + (t._penNo || '') + '\',\'' + (t._bt || '') + '\',\'' + (t._status || '') + '\')">&times;</span>';
+        if (t.event === '繁殖管理' && String(t._status || '').indexOf('廃用') < 0) {
+          html += '<span class="tl-delete" onclick="event.stopPropagation();SowCard.confirmDelete(\'' + data.info.sowNo + '\',\'' + (t.date || '') + '\',\'' + (t._penNo || '') + '\',\'' + (t._bt || '') + '\',\'' + (t._status || '') + '\',' + (t.heatSign === true) + ')">&times;</span>';
         }
         if (t.event === '種付') {
           html += '<span class="tl-delete" onclick="event.stopPropagation();SowCard.confirmDeleteMating(\'' + data.info.sowNo + '\',\'' + (t.date || '') + '\')">&times;</span>';
@@ -461,6 +489,9 @@ var SowCard = {
     var data = SowCard.currentData;
     var record = data && data.timeline ? data.timeline[index] : null;
     if (!SowCard.isEditable(record)) return;
+    if (record.event === '繁殖管理' && SowCard.matchingBreedingRecords(data, record) > 1) {
+      App.toast('同じ条件のBT記録が複数あります。対象を確認してください'); return;
+    }
 
     SowCard.editIndex = index;
     SowCard.editOriginal = JSON.parse(JSON.stringify(record));
@@ -471,6 +502,9 @@ var SowCard = {
 
     var html = '<div class="form-group"><label>日付</label>' +
       '<input type="date" id="history-edit-date" value="' + (record.date || '') + '"></div>';
+    if (record.event === '種付' && record.semenCollectionDate) {
+      html += '<p class="semen-summary">精液採取日 ' + SowCard.esc(record.semenCollectionDate) + '（日齢は種付日に合わせて計算します）</p>';
+    }
     if (record.event === '分娩') {
       html += '<div class="form-row">' +
         '<div class="form-group" style="flex:1"><label>総産子数</label><input type="number" id="history-edit-total" inputmode="numeric" min="1" step="1" value="' + record._total + '"></div>' +
@@ -483,11 +517,35 @@ var SowCard = {
         '</div>';
     } else if (record.event === '繁殖管理') {
       html += '<div class="form-group"><label>BT値</label>' +
-        '<input type="number" id="history-edit-bt" inputmode="decimal" step="0.1" value="' + record._bt + '"></div>';
+        '<div class="bt-input-row"><input type="number" id="history-edit-bt" inputmode="decimal" step="0.1" value="' + record._bt + '">' +
+        '<button type="button" id="history-edit-heat" class="bt-heat-toggle" aria-pressed="false" onclick="SowCard.toggleEditHeatSign()">発情兆候</button></div></div>';
     }
     document.getElementById('history-edit-fields').innerHTML = html;
+    SowCard.editHeatSignSelected = null;
+    if (record.event === '繁殖管理') SowCard.setEditHeatSign(record.heatSign === true);
     App.showModal('history-edit-modal');
   },
+
+  matchingBreedingRecords: function(data, record) {
+    return (data && data.timeline || []).filter(function(row) {
+      return row.event === '繁殖管理' && row.date === record.date &&
+        String(row._bt || '') === String(record._bt || '') &&
+        String(row._penNo || '') === String(record._penNo || '') &&
+        String(row._status || '') === String(record._status || '') &&
+        (row.heatSign === true) === (record.heatSign === true);
+    }).length;
+  },
+
+  setEditHeatSign: function(selected) {
+    SowCard.editHeatSignSelected = selected === true;
+    var button = document.getElementById('history-edit-heat');
+    if (button) {
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      button.classList.toggle('selected', selected === true);
+    }
+  },
+
+  toggleEditHeatSign: function() { SowCard.setEditHeatSign(!SowCard.editHeatSignSelected); },
 
   readInteger: function(id, label, minimum) {
     var value = (document.getElementById(id).value || '').trim();
@@ -519,7 +577,7 @@ var SowCard = {
 
     var sowNo = String(data.info.sowNo);
     var newDate = document.getElementById('history-edit-date').value;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) { App.toast('日付を確認してください'); return; }
+    if (SemenCollection.parseIso(newDate) === null) { App.toast('日付を確認してください'); return; }
 
     var updated = JSON.parse(JSON.stringify(original));
     updated.date = newDate;
@@ -528,6 +586,14 @@ var SowCard = {
     var label = original.event === '繁殖管理' ? 'BT値' : original.event;
 
     if (original.event === '種付') {
+      if (original.semenCollectionDate) {
+        var collectedMs = SemenCollection.parseIso(original.semenCollectionDate);
+        var matingMs = SemenCollection.parseIso(newDate);
+        if (collectedMs === null || matingMs === null || matingMs < collectedMs) {
+          App.toast('種付日は精液採取日以降で入力してください'); return;
+        }
+        updated.semenAgeDays = Math.round((matingMs - collectedMs) / 86400000);
+      }
       operationType = 'updateMatingRecord';
       operationArgs = [sowNo, original.date, newDate];
     } else if (original.event === '分娩') {
@@ -552,17 +618,24 @@ var SowCard = {
       operationType = 'updateWeaningRecord';
       operationArgs = [sowNo, original.date, original._weaned, original._deaths, newDate, weaned, deaths];
     } else if (original.event === '繁殖管理') {
+      if (SowCard.matchingBreedingRecords(data, original) > 1) { App.toast('同じ条件のBT記録が複数あります。対象を確認してください'); return; }
       var btText = (document.getElementById('history-edit-bt').value || '').trim();
       var bt = Number(btText);
       if (btText === '' || !isFinite(bt) || bt <= 0) { App.toast('BT値を確認してください'); return; }
       updated._bt = bt;
+      var heatSign = typeof SowCard.editHeatSignSelected === 'boolean' ? SowCard.editHeatSignSelected : original.heatSign === true;
+      if (heatSign) updated.heatSign = true;
+      else delete updated.heatSign;
       var details = [];
       if (updated._penNo) details.push('Pen ' + updated._penNo);
       details.push('BT ' + bt + (updated.heatSign === true ? ' ♥' : ''));
       if (updated._status) details.push(updated._status);
       updated.detail = details.join(' / ');
       operationType = 'updateBTRecord';
-      operationArgs = [sowNo, original.date, original._bt, newDate, bt];
+      operationArgs = [sowNo, original.date, original._bt, newDate, bt, {
+        oldHeatSign: original.heatSign === true, oldPenNo: String(original._penNo || ''),
+        oldStatus: String(original._status || ''), heatSign: heatSign
+      }];
     } else {
       return;
     }
@@ -581,7 +654,7 @@ var SowCard = {
         SowCard.render(saved ? SowCard.loadCached(sowNo) : data);
         Nursing.applyHistoryChangeLocal(sowNo, original.event, original, updated);
         if (original.event === '繁殖管理') {
-          Breeding.removeBTLocal(sowNo, original.date, original._bt);
+          Breeding.removeBTLocal(sowNo, original.date, original._bt, original.heatSign === true);
           Breeding.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
           PostMating.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
           ReheatCheck.addBTLocal(sowNo, updated._bt, newDate, updated.heatSign);
@@ -593,6 +666,7 @@ var SowCard = {
     SowCard.editIndex = -1;
     SowCard.editOriginal = null;
     SowCard.editBaseline = null;
+    SowCard.editHeatSignSelected = null;
     App.toast(label + 'を修正しました');
   },
 
@@ -615,6 +689,8 @@ var SowCard = {
       if (record.event !== event || String(record.date) !== String(dateStr)) continue;
       var matches = Object.keys(fields || {}).every(function(key) {
         var expected = fields[key];
+        if (key === 'heatSign') return (record.heatSign === true) === (expected === true);
+        if (event === '繁殖管理' && (key === '_penNo' || key === '_status')) return String(record[key] || '') === String(expected || '');
         return expected === '' || expected === null || expected === undefined || String(record[key]) === String(expected);
       });
       if (!matches) continue;
@@ -625,17 +701,26 @@ var SowCard = {
     if (App.currentPage === 'sowcard') SowCard.render(saved ? SowCard.loadCached(sowNo) : data);
   },
 
-  confirmDelete: async function(sowNo, dateStr, penNo, bt, status) {
+  confirmDelete: async function(sowNo, dateStr, penNo, bt, status, heatSign) {
+    if (SowCard.matchingBreedingRecords(SowCard.currentData, { date: dateStr, _penNo: penNo, _bt: bt, _status: status, heatSign: heatSign }) > 1) {
+      App.toast('同じ条件の繁殖記録が複数あります。対象を確認してください'); return;
+    }
     var desc = [];
     if (penNo) desc.push('Pen ' + penNo);
     if (bt) desc.push('BT ' + bt);
     if (status) desc.push(status);
     if (!confirm(dateStr + '「' + desc.join(' / ') + '」を削除しますか？')) return;
 
-    if (!await OfflineSync.enqueueDurably('deleteBreedingRecord', [sowNo, dateStr, penNo, bt || '', status], {
+    var args = [sowNo, dateStr, penNo, bt || '', status];
+    var fields = { _penNo: penNo, _bt: bt, _status: status };
+    if (typeof heatSign === 'boolean') {
+      args.push({ oldHeatSign: heatSign, oldPenNo: String(penNo || ''), oldStatus: String(status || '') });
+      fields.heatSign = heatSign;
+    }
+    if (!await OfflineSync.enqueueDurably('deleteBreedingRecord', args, {
       applyLocal: function() {
-        SowCard.removeRecordLocal(sowNo, '繁殖管理', dateStr, { _penNo: penNo, _bt: bt, _status: status });
-        if (bt !== '' && bt !== null && bt !== undefined) Breeding.removeBTLocal(sowNo, dateStr, bt);
+        SowCard.removeRecordLocal(sowNo, '繁殖管理', dateStr, fields);
+        if (bt !== '' && bt !== null && bt !== undefined) Breeding.removeBTLocal(sowNo, dateStr, bt, heatSign);
       },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     })) return;
@@ -680,6 +765,24 @@ var SowCard = {
 var Mating = {
   sowNo: null,
 
+  // Persist the current cycle together with the queued mating, so offline tasks use its actual date.
+  applyLocal: function(sowNo, dateStr) {
+    var sow = SowLocation.findSow(sowNo);
+    if (!sow) return;
+    // A backdated entry must not replace a newer mating, birth, or known empty diagnosis.
+    if ((sow.latestMatingDate && sow.latestMatingDate > dateStr) ||
+        (sow.latestFarrowingDate && sow.latestFarrowingDate > dateStr) ||
+        (sow.emptyDate && sow.emptyDate > dateStr)) return;
+    sow.latestMatingDate = dateStr;
+    sow.status = '通常';
+    sow.matingStatus = '通常';
+    sow.emptyDate = '';
+    sow.mateDays = Math.max(0, Math.floor((Date.parse(App.today()) - Date.parse(dateStr)) / 86400000));
+    sow.info = '種付' + sow.mateDays + '日目';
+    PenTask.refreshTargetsLocal();
+    SowLocation.renderRelated();
+  },
+
   open: function(sowNo) {
     Mating.sowNo = sowNo;
     document.getElementById('mating-sow-label').textContent = 'No.' + sowNo;
@@ -699,6 +802,7 @@ var Mating = {
     var meta = SemenMaker.withMaker(SemenCollection.read('mating-semen-chips'), maker);
 
     if (!await OfflineSync.enqueueDurably('recordMating', [sowNo, dateStr], {
+      applyLocal: function() { Mating.applyLocal(sowNo, dateStr); },
       onSuccess: function() { SowCard.refreshIfVisible(sowNo); }
     }, meta)) return;
     App.hideModal('mating-modal');

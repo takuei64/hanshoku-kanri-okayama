@@ -401,3 +401,81 @@ test('location snapshot exposes dates used by offline movement and pen-task reco
   assert.equal(location.latestMatingDate, '2026-09-01');
   assert.equal(location.latestFarrowingDate, '2026-01-01');
 });
+
+test('BT history edits and deletes select the original heat sign, and journal retries preserve the other row', () => {
+  const env = environment(), api = env.createApi(), rows = env.sheets['繁殖管理'].rows;
+  rows[0].push('発情兆候');
+  rows.push([new Date(2026, 11, 11), 'TEST-ONLY', '', 40, '', '♥']);
+  rows.push([new Date(2026, 11, 11), 'TEST-ONLY', '', 40, '', '']);
+  const selector = { oldHeatSign: true, oldPenNo: '', oldStatus: '', heatSign: false };
+  const edit = op('operation_heat_exact_edit', 'updateBTRecord', ['TEST-ONLY', '2026-12-11', 40, '2026-12-10', 41, selector]);
+  assert.equal(call(api, edit).success, true);
+  assert.equal(rows[1][3], 41);
+  assert.equal(rows[1][5], '');
+  assert.equal(api.toDateString(rows[1][0]), '2026-12-10');
+  assert.equal(rows[2][3], 40);
+  assert.equal(call(env.createApi(), edit).duplicate, true);
+  rows.push([new Date(2026, 11, 11), 'TEST-ONLY', '', 40, '', '♥']);
+  const remove = op('operation_heat_exact_delete', 'deleteBreedingRecord', ['TEST-ONLY', '2026-12-11', '', 40, '', { oldHeatSign: false }]);
+  assert.equal(call(api, remove).success, true);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2][5], '♥');
+  assert.equal(call(env.createApi(), remove).duplicate, true);
+});
+
+test('ambiguous BT records and stale selections fail without editing or deleting any row', () => {
+  const env = environment(), api = env.createApi(), rows = env.sheets['繁殖管理'].rows;
+  rows[0].push('発情兆候');
+  rows.push([new Date(2026, 11, 11), 'TEST-ONLY', '', 40, '', '♥']);
+  rows.push([new Date(2026, 11, 11), 'TEST-ONLY', '', 40, '', '♥']);
+  const before = JSON.stringify(rows);
+  for (const args of [undefined, { oldHeatSign: true, oldPenNo: '', oldStatus: '', heatSign: false }]) {
+    assert.equal(api.updateBTRecord('TEST-ONLY', '2026-12-11', 40, '2026-12-10', 41, 'mock-only', args).success, false);
+    assert.equal(api.deleteBreedingRecord('TEST-ONLY', '2026-12-11', '', 40, '', 'mock-only', args).success, false);
+    assert.equal(JSON.stringify(rows), before);
+  }
+  // A separate existing new-value row cannot stand in for a changed/deleted original.
+  assert.equal(api.updateBTRecord('TEST-ONLY', '2026-12-10', 39, '2026-12-11', 40, 'mock-only', { oldHeatSign: false, heatSign: true }).success, false);
+  assert.equal(JSON.stringify(rows), before);
+});
+
+test('mating date correction rejects dates before collection and recalculates semen age', () => {
+  const env = environment(), api = env.createApi(), rows = env.sheets['種付'].rows;
+  rows[0] = ['sow', 'date', 'reheat', 'abortion', '精液採取日', '精液日齢'];
+  rows.push(['TEST-ONLY', new Date(2026, 11, 11), '', '', '2026-12-09', 2]);
+  const before = JSON.stringify(rows);
+  const bad = api.updateMatingRecord('TEST-ONLY', '2026-12-11', '2026-12-08', 'mock-only');
+  assert.equal(bad.success, false);
+  assert.match(bad.error, /精液採取日以降/);
+  assert.equal(JSON.stringify(rows), before);
+  const edit = op('operation_mating_age_edit', 'updateMatingRecord', ['TEST-ONLY', '2026-12-11', '2026-12-12']);
+  assert.equal(call(api, edit).success, true);
+  assert.equal(rows[1][4], '2026-12-09');
+  assert.equal(rows[1][5], 3);
+  assert.equal(call(env.createApi(), edit).duplicate, true);
+  assert.throws(() => api.parseMatingSemen_({ semenCollectionDate: '2026-12-09', semenAgeDays: 99 }, '2026-12-11'), /日齢/);
+});
+
+test('semen collection date and age survive direct history, full cache builds, and appended history deltas', () => {
+  const env = environment(), api = env.createApi();
+  const values = new Map();
+  api.CacheService.getScriptCache = () => ({
+    get: key => values.get(key) || null,
+    getAll: keys => Object.fromEntries(keys.filter(key => values.has(key)).map(key => [key, values.get(key)])),
+    put: (key, value) => values.set(key, value),
+    putAll: records => Object.entries(records).forEach(([key, value]) => values.set(key, value)),
+    remove: key => values.delete(key)
+  });
+  api.requireAuth_ = () => {};
+  api.Utilities.getUuid = () => 'history-semen-generation';
+  api.LockService.getScriptLock = () => ({waitLock() {}, tryLock() {return true;}, releaseLock() {}});
+  const rows = env.sheets['種付'].rows;
+  rows[0] = ['sow', 'date', 'reheat', 'abortion', '精液メーカー', '精液採取日', '精液日齢'];
+  rows.push(['TEST-ONLY', new Date(2026, 11, 11), '', '', '全農デュロック', '2026-12-09', 2]);
+  const pick = card => card.timeline.filter(row => row.event === '種付').map(row => [row.semenCollectionDate, row.semenAgeDays]);
+  assert.deepEqual(JSON.parse(JSON.stringify(pick(api.getSowCardDirect_(api.getSpreadsheet(), 'TEST-ONLY')))), [['2026-12-09', 2]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(pick(api.getSowCardFromIndex_('TEST-ONLY')))), [['2026-12-09', 2]]);
+  rows.push(['TEST-ONLY', new Date(2026, 11, 12), '', '', 'ハイポ', '2026-12-10', 2]);
+  api.markSowHistoryDirty_();
+  assert.deepEqual(JSON.parse(JSON.stringify(pick(api.getSowCardFromIndex_('TEST-ONLY')))), [['2026-12-09', 2], ['2026-12-10', 2]]);
+});

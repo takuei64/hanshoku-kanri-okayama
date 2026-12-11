@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_heat_sign';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_input_integrity';
 var CACHE_KEY_MATING = 'matingMap_v4';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -421,7 +421,8 @@ function buildFarrowingListFromCurrent_(rows) {
   var result = [];
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
-    if (r.matingStatus === '流産') continue;
+    if (r.matingStatus === '流産' || r.matingStatus === '空胎' || isRetiredStatus_(r.matingStatus)) continue;
+    if (r.emptyDate && r.latestMatingDate && r.emptyDate >= r.latestMatingDate) continue;
     if (!r.latestMatingDate || hasFarrowAfterMating_(r)) continue;
     var days = daysSince_(r.latestMatingDate, today);
     if (days >= 120) continue;
@@ -816,6 +817,7 @@ function buildFarrowingList_(parsed, latestMatingMap) {
     if (daysSinceMate >= 120) continue;
 
     var st = latestStatus[sowNo];
+    if (st && (st.status === '空胎' || st.status === '流産') && st.date >= mateDate) continue;
 
     var dueDate = new Date(mateDate);
     dueDate.setDate(dueDate.getDate() + 114);
@@ -1201,8 +1203,12 @@ function recordStatusChange(sowNo, status, dateStr, authToken) {
     lock.waitLock(10000);
     var ss = getSpreadsheet();
     var sn = String(sowNo);
-    var date = parseInputDate(dateStr);
+    var date = parseEditableRecordDate_(dateStr, '記録日');
     var ds = toDateString(date);
+    if (isRetiredStatus_(status) && ds > toDateString(new Date())) throw new Error('廃用日は今日以前の日付を確認してください');
+    var retirementPlan = isRetiredStatus_(status) ? prepareSowRetirementWrite_(ss, sn, date) : null;
+    if (!ss.getSheetByName('繁殖管理')) throw new Error('繁殖管理シートが見つかりません');
+    var retirementSync = retirementPlan ? applySowRetirementWrite_(retirementPlan) : null;
     markQueuedMutation_();
     ss.getSheetByName('繁殖管理').appendRow([date, sn, '', '', status]);
     markSowHistoryDirty_();
@@ -1223,7 +1229,7 @@ function recordStatusChange(sowNo, status, dateStr, authToken) {
       upsertCurrentRow_(ss, sn, { matingStatus: '通常' });
     }
     invalidateInitialCache_();
-    return { success: true, status: status };
+    return { success: true, status: status, retirementSync: retirementSync };
   } catch (e) {
     return { success: false, error: e.message };
   } finally { lock.releaseLock(); }
@@ -1326,14 +1332,24 @@ function recordWeaning(sowNo, dateStr, weanedCount, targetPen, authToken) {
     if (!weaningSheet) throw new Error('離乳シートが見つかりません');
     if (!breedingSheet) throw new Error('繁殖管理シートが見つかりません');
 
+    var cycle = nursingCycleForDate_(ss, { sowNo: sn, date: date, farrowDate: '' });
+    var previousWeaning = findNursingWeaningInCycle_(weaningSheet, sn, cycle);
+    if (previousWeaning && (previousWeaning.date !== ds || previousWeaning.weaned !== count)) {
+      throw new Error('この分娩の離乳は登録済みです。母豚の履歴で内容を確認してください。場所の変更は移動から登録できます');
+    }
+
     var weaningRow = weaningSheet.getLastRow() + 1;
     var breedingRow = breedingSheet.getLastRow() + 1;
     var wroteWeaning = false;
     var wroteBreeding = false;
     try {
+      // An independent nursing weaning may already exist; preserve its death count, notes and formulas.
+      if (!previousWeaning) {
+        markQueuedMutation_();
+        weaningSheet.getRange(weaningRow, 1, 1, 4).setValues([[sn, date, count, '']]);
+        wroteWeaning = true;
+      }
       markQueuedMutation_();
-      weaningSheet.getRange(weaningRow, 1, 1, 4).setValues([[sn, date, count, '']]);
-      wroteWeaning = true;
       breedingSheet.getRange(breedingRow, 1, 1, 5).setValues([[date, sn, penNo, '', '離乳']]);
       wroteBreeding = true;
       upsertCurrentRow_(ss, sn, {
@@ -1377,6 +1393,7 @@ function updateMatingRecord(sowNo, oldDateStr, newDateStr, authToken) {
     if (!sheet) throw new Error('種付シートが見つかりません');
     var data = sheet.getDataRange().getValues();
     var targetRow = 0;
+    var matchingRows = 0;
     var alreadyUpdated = false;
     for (var i = data.length - 1; i >= 1; i--) {
       if (normalizeSowNo(data[i][0]) !== sn) continue;
@@ -1384,13 +1401,29 @@ function updateMatingRecord(sowNo, oldDateStr, newDateStr, authToken) {
       if (recordDate === String(newDateStr)) alreadyUpdated = true;
       if (recordDate === String(oldDateStr)) {
         targetRow = i + 1;
-        break;
+        matchingRows++;
       }
     }
+    if (matchingRows > 1) throw new Error('同じ日の種付記録が複数あります。対象を確認してください');
     if (!targetRow && !alreadyUpdated) return { success: false, error: '修正対象の種付記録が見つかりません' };
 
+    var semenUpdate = null;
+    if (targetRow) {
+      var semenColumns = matingSemenColumns_(data[0] || []);
+      var collectedValue = semenColumns.collected ? data[targetRow - 1][semenColumns.collected - 1] : '';
+      if (collectedValue !== '' && collectedValue !== null && collectedValue !== undefined) {
+        var collectedDate = parseEditableRecordDate_(toDateString(collectedValue), '精液採取日');
+        var newAge = Math.round((newDate.getTime() - collectedDate.getTime()) / 86400000);
+        if (newAge < 0) throw new Error('種付日は精液採取日以降で入力してください');
+        semenUpdate = { column: semenColumns.age, age: newAge };
+      }
+    }
     markQueuedMutation_();
-    if (targetRow) sheet.getRange(targetRow, 2).setValue(newDate);
+    if (targetRow) {
+      if (semenUpdate && !semenUpdate.column) semenUpdate.column = ensureMatingSemenHeaders_(sheet).age;
+      sheet.getRange(targetRow, 2).setValue(newDate);
+      if (semenUpdate) sheet.getRange(targetRow, semenUpdate.column).setValue(semenUpdate.age);
+    }
 
     // 種付登録時に同時作成した「通常」記録の日付も、見つかる場合は揃える。
     var breedingSheet = ss.getSheetByName('繁殖管理');
@@ -1518,7 +1551,7 @@ function updateLifecycleRecord_(sheetName, sowNo, oldDateStr, oldValue1, oldValu
 }
 
 /** 個体カードからBT値と測定日を修正する。 */
-function updateBTRecord(sowNo, oldDateStr, oldBt, newDateStr, newBt, authToken) {
+function updateBTRecord(sowNo, oldDateStr, oldBt, newDateStr, newBt, authToken, selection) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
@@ -1535,23 +1568,35 @@ function updateBTRecord(sowNo, oldDateStr, oldBt, newDateStr, newBt, authToken) 
     var data = sheet.getDataRange().getValues();
     var targetRow = 0;
     var alreadyUpdated = false;
+    var matchingRows = 0;
+    var updatedMatches = 0;
+    validateBtRecordSelection_(selection);
+    var heatColumn = btHeatSignColumn_(data[0]);
     for (var i = data.length - 1; i >= 1; i--) {
       var row = data[i];
       if (normalizeSowNo(row[1]) !== sn) continue;
       var recordDate = toDateString(row[0]);
       var recordBt = Number(row[3]);
-      if (recordDate === String(newDateStr) && Math.abs(recordBt - bt) <= 0.001) alreadyUpdated = true;
-      if (recordDate === String(oldDateStr) && Math.abs(recordBt - Number(oldBt)) <= 0.001) {
+      if (recordDate === String(newDateStr) && Math.abs(recordBt - bt) <= 0.001 && btRecordSelectionMatches_(row, heatColumn, selection, true)) updatedMatches++;
+      if (recordDate === String(oldDateStr) && Math.abs(recordBt - Number(oldBt)) <= 0.001 && btRecordSelectionMatches_(row, heatColumn, selection, false)) {
         targetRow = i + 1;
-        break;
+        matchingRows++;
       }
     }
+    if (matchingRows > 1 || (!targetRow && updatedMatches > 1)) throw new Error('同じ条件のBT記録が複数あります。対象を確認してください');
+    // New requests carry the old sign/fields, so a missing original is a conflict.
+    // Their retries are handled by the operation journal; never infer success from another row.
+    alreadyUpdated = !selection && updatedMatches === 1;
     if (!targetRow && !alreadyUpdated) return { success: false, error: '修正対象のBT記録が見つかりません' };
 
     if (targetRow) {
       markQueuedMutation_();
       sheet.getRange(targetRow, 1).setValue(newDate);
       sheet.getRange(targetRow, 4).setValue(bt);
+      if (selection && typeof selection.heatSign === 'boolean') {
+        if (!heatColumn && selection.heatSign) heatColumn = ensureBtHeatSignColumn_(sheet);
+        if (heatColumn) sheet.getRange(targetRow, heatColumn).setValue(selection.heatSign ? '♥' : '');
+      }
     }
     syncCurrentStatusForSow_(ss, sn);
     if (typeof invalidateSowHistory_ === 'function') invalidateSowHistory_();
@@ -1560,6 +1605,24 @@ function updateBTRecord(sowNo, oldDateStr, oldBt, newDateStr, newBt, authToken) 
   } catch (e) {
     return { success: false, error: e.message };
   } finally { lock.releaseLock(); }
+}
+
+/** New clients compare the original sign/fields; old queues remain valid only for an unambiguous row. */
+function validateBtRecordSelection_(selection) {
+  if (selection === undefined) return;
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection) || typeof selection.oldHeatSign !== 'boolean') throw new Error('修正対象の発情兆候を確認してください');
+  if (selection.heatSign !== undefined && typeof selection.heatSign !== 'boolean') throw new Error('発情兆候を確認してください');
+  if (selection.oldPenNo !== undefined && typeof selection.oldPenNo !== 'string') throw new Error('修正前のペンNoを確認してください');
+  if (selection.oldStatus !== undefined && typeof selection.oldStatus !== 'string') throw new Error('修正前の状態を確認してください');
+}
+
+function btRecordSelectionMatches_(row, heatColumn, selection, updated) {
+  if (!selection) return true;
+  var expected = updated && typeof selection.heatSign === 'boolean' ? selection.heatSign : selection.oldHeatSign;
+  if ((heatColumn ? isBtHeatSign_(row[heatColumn - 1]) : false) !== expected) return false;
+  if (selection.oldPenNo !== undefined && String(row[2] || '') !== selection.oldPenNo) return false;
+  if (selection.oldStatus !== undefined && String(row[4] || '') !== selection.oldStatus) return false;
+  return true;
 }
 
 function parseEditableRecordDate_(dateStr, label) {
@@ -1716,7 +1779,7 @@ function deleteLifecycleRecord_(sheetName, sowNo, dateStr, value1, value2) {
  * 繁殖管理シートの1行を削除（タイプミス修正用）
  * 末尾から検索して最初に一致した行を削除
  */
-function deleteBreedingRecord(sowNo, dateStr, penNo, bt, status, authToken) {
+function deleteBreedingRecord(sowNo, dateStr, penNo, bt, status, authToken, selection) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
@@ -1725,6 +1788,9 @@ function deleteBreedingRecord(sowNo, dateStr, penNo, bt, status, authToken) {
     var sheet = ss.getSheetByName('繁殖管理');
     var data = sheet.getDataRange().getValues();
     var sn = String(sowNo);
+    validateBtRecordSelection_(selection);
+    var heatColumn = btHeatSignColumn_(data[0]);
+    var targets = [];
 
     for (var i = data.length - 1; i >= 1; i--) {
       var row = data[i];
@@ -1733,7 +1799,14 @@ function deleteBreedingRecord(sowNo, dateStr, penNo, bt, status, authToken) {
       if (penNo && String(row[2]) !== String(penNo)) continue;
       if (bt !== null && bt !== undefined && bt !== '' && Math.abs(Number(row[3]) - Number(bt)) > 0.001) continue;
       if (status && String(row[4]) !== String(status)) continue;
-
+      if (!btRecordSelectionMatches_(row, heatColumn, selection, false)) continue;
+      targets.push(i);
+    }
+    if (targets.length > 1) throw new Error('同じ条件の繁殖記録が複数あります。対象を確認してください');
+    if (targets.length === 1) {
+      var i = targets[0];
+      var row = data[i];
+      if (isRetiredStatus_(row[4])) throw new Error('廃用の取消は連携元台帳の日付も含めて確認してください。この画面からは削除できません');
       markQueuedMutation_();
 
       sheet.deleteRow(i + 1);
@@ -1788,6 +1861,7 @@ function recordNursingAccident(sowNo, dateStr, count, authToken, cause, weightKg
     var sn = normalizeSowNo(sowNo), date = parseEditableRecordDate_(dateStr, '記録日');
     var number = parseEditableRecordCount_(count, '頭数', 1);
     var ss = getSpreadsheet(), sheet = ss.getSheetByName('ほ育事故');
+    validateNursingCountAvailable_(ss, { sowNo: sn, date: date, farrowDate: '', count: number }, '死亡');
     if (!sheet) { markQueuedMutation_(); sheet = ss.insertSheet('ほ育事故'); }
     var columns = ensureAccidentAnalysisHeaders_(sheet);
     var weight = weightKg === '' || weightKg === undefined || weightKg === null ? '' : Number(weightKg);
@@ -1851,14 +1925,28 @@ function parseMatingSemen_(options, matingDateStr) {
   var collected = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   if (collected.getMonth() !== Number(m[2]) - 1 || collected.getDate() !== Number(m[3])) return null;
   var semenCollectionDate = m[1] + '-' + m[2] + '-' + m[3];
-  var age = options.semenAgeDays;
-  if (age === undefined || age === null || age === '' || !isFinite(Number(age))) {
-    var mate = parseInputDate(matingDateStr);
-    age = Math.round((mate.getTime() - collected.getTime()) / 86400000);
-  } else {
-    age = Number(age);
-  }
+  var mate = parseInputDate(matingDateStr);
+  var age = Math.round((mate.getTime() - collected.getTime()) / 86400000);
+  if (options.semenAgeDays !== undefined && options.semenAgeDays !== null && options.semenAgeDays !== '' && Number(options.semenAgeDays) !== age) throw new Error('精液採取日と日齢を確認してください');
   return { semenCollectionDate: semenCollectionDate, semenAgeDays: age };
+}
+
+function matingSemenColumns_(header) {
+  var result = { collected: 0, age: 0 };
+  for (var i = 0; i < header.length; i++) {
+    var name = String(header[i] || '').trim();
+    if (name === '精液採取日') result.collected = i + 1;
+    if (name === '精液日齢') result.age = i + 1;
+  }
+  return result;
+}
+
+function matingSemenFromRow_(row, columns) {
+  if (!columns || !columns.collected || !row[columns.collected - 1]) return null;
+  var collected = toDateString(row[columns.collected - 1]);
+  var age = columns.age ? row[columns.age - 1] : '';
+  if (age === '' || age === null || age === undefined) age = Math.round((parseInputDate(toDateString(row[1])).getTime() - parseInputDate(collected).getTime()) / 86400000);
+  return { semenCollectionDate: collected, semenAgeDays: Number(age) };
 }
 
 
