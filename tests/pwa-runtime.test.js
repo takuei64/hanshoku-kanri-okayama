@@ -186,6 +186,18 @@ function worker(operations, respond, options = {}) {
 
 const queued = id => ({ id, type: 'recordBTValue', args: ['fixture-only', '2026-10-09', 38.5], createdAt: '2026-10-09T00:00:00Z', state: 'pending' });
 
+test('closed-page background sync sends the same semen metadata as the foreground', async () => {
+  const op={...queued('mating-metadata'),type:'recordMating',args:['900','2026-12-11'],
+    semenMaker:'全農デュロック',semenCollectionDate:'2026-12-10',semenAgeDays:1,localPatch:{version:1,change:null}};
+  const h=worker([op],async()=>({ok:true,result:{success:true}}));
+  h.c.self.clients.matchAll=async()=>[];
+  await h.c.syncPendingOperations();
+  const sent=h.calls.find(c=>c.method==='executeQueuedOperation').payload[0];
+  for(const key of ['id','semenMaker','semenCollectionDate','semenAgeDays']) assert.equal(sent[key],op[key]);
+  assert.equal('localPatch' in sent,false);
+  assert.equal(h.records.size,0);
+});
+
 test('background sync executes every mirrored record without any page, same concurrent sync shares one run', async () => {
   const { c, records, acks, calls } = worker([queued('a'), queued('b')], async () => ({ ok: true, result: { success: true } }));
   c.self.clients.matchAll = async () => [];

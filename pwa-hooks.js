@@ -22,7 +22,35 @@
     originalShowStatus.apply(OfflineSync, arguments);
   };
 
+  // Androidの「戻る」スワイプでアプリが閉じないようにする。
+  // 戻る操作は、開いている入力画面を閉じる → 繁殖画面へ戻る、の順に使い、アプリ自体は閉じない。
+  var BackGuard = {
+    ensure: function() {
+      try {
+        if (!history.state || !history.state.breedingGuard) {
+          history.pushState({ breedingGuard: true }, '', location.href);
+        }
+      } catch (e) {}
+    },
+    onPop: function() {
+      var open = document.querySelectorAll('.modal-overlay.active');
+      if (open.length) {
+        for (var i = 0; i < open.length; i++) App.hideModal(open[i].id);
+      } else if (typeof App !== 'undefined' && App.currentPage !== 'breeding') {
+        App.navigateTo('breeding');
+      } else if (typeof App !== 'undefined') {
+        App.toast('アプリを閉じるときはホームボタンを使ってください');
+      }
+      BackGuard.ensure();
+    }
+  };
+  window.addEventListener('popstate', BackGuard.onPop);
+  // Chromeは操作なしで積んだ履歴を戻る操作で飛ばすため、タップのたびに積み直しを確認する。
+  document.addEventListener('click', BackGuard.ensure, true);
+  document.addEventListener('touchend', BackGuard.ensure, true);
+
   document.addEventListener('DOMContentLoaded', function() {
+    BackGuard.ensure();
     PwaShell.init();
     OfflineSync.updateStatus();
   });

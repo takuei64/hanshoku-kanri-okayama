@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
-const domains = ['breeding', 'sow', 'farrowing', 'weaning', 'pentask', 'postmating', 'reheatcheck', 'pregcheck'];
+const domains = ['breeding', 'sow', 'farrowing', 'weaning', 'pentask', 'postmating', 'reheatcheck', 'pregcheck', 'nursing', 'semenmaker'];
 const copy = value => JSON.parse(JSON.stringify(value));
 
 // Isolate screen behavior from transport. The queue contract is: persist first,
@@ -15,7 +15,11 @@ function screens({ failSave = false, saved = new Map() } = {}) {
   const hidden = [];
   const notices = [];
   const node = id => {
-    if (!elements.has(id)) elements.set(id, { value: '', textContent: '', innerHTML: '', style: {}, classList: { contains: () => false }, disabled: false });
+    if (!elements.has(id)) {
+      const attrs = new Map();
+      elements.set(id, { value: '', textContent: '', innerHTML: '', style: {}, classList: { contains: () => false, toggle() {} }, disabled: false,
+        setAttribute: (key, value) => attrs.set(key, String(value)), getAttribute: key => attrs.has(key) ? attrs.get(key) : null, addEventListener() {} });
+    }
     return elements.get(id);
   };
   const context = vm.createContext({
@@ -36,14 +40,16 @@ function screens({ failSave = false, saved = new Map() } = {}) {
       locationList: context.SowLocation.list, morningList: context.Breeding.list,
       farrowingList: context.Farrowing.list, accidentList: context.Farrowing.accidentList,
       reheatCheckList: context.ReheatCheck.list, postMatingList: context.PostMating.list,
-      pregnancyCheckList: context.PregCheck.list, penTaskList: context.PenTask.list
+      pregnancyCheckList: context.PregCheck.list, penTaskList: context.PenTask.list,
+      nursingList: context.Nursing.list, matingPlanList: context.MatingPlan.list
     });
   }
   context.OfflineSync = {
     queue: [],
-    enqueueDurably(type, args, handlers = {}) {
+    enqueueDurably(type, args, handlers = {}, meta) {
       if (failSave) return null;
       const op = { id: `operation-${this.queue.length + 1}`, type, args: copy(args), state: 'pending' };
+      if (meta) op.meta = copy(meta);
       this.queue.push(op);
       saved.set('queue', JSON.stringify(this.queue));
       if (handlers.applyLocal) handlers.applyLocal();
@@ -70,8 +76,12 @@ function screens({ failSave = false, saved = new Map() } = {}) {
     context.PostMating.list = data.postMatingList;
     context.PregCheck.list = data.pregnancyCheckList;
     context.PenTask.list = data.penTaskList;
+    context.Nursing.list = data.nursingList || [];
+    context.MatingPlan.list = data.matingPlanList || [];
     context.OfflineSync.queue = JSON.parse(saved.get('queue'));
   }
+  node('status-date').value = '2026-10-09';
+  node('mating-date').value = '2026-10-09';
   return { c: context, saved, node, hidden, notices, snapshot, fill: values => Object.entries(values).forEach(([id, value]) => { node(id).value = String(value); }) };
 }
 
@@ -221,7 +231,7 @@ test('every domain mutation stops before changing data or hiding its input if pe
     async env => await env.c.ReheatCheck.confirmDone('42'),
     async env => await env.c.PregCheck.confirm('42', '空胎'),
     async env => { env.c.Weaning.selectedSow = '42'; env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': 10, 'weaning-pen': 6 }); await env.c.Weaning.submit(); },
-    async env => { env.c.Farrowing.recordSowNo = '42'; env.fill({ 'farrow-record-date': '2026-10-09', 'farrow-record-total': 12, 'farrow-record-still': 1 }); await env.c.Farrowing.confirmRecord(); },
+    async env => { env.c.Farrowing.recordSowNo = '42'; env.fill({ 'farrow-record-date': '2026-10-09', 'farrow-record-total': 12, 'farrow-record-still-white': 1, 'farrow-record-still-black': 0 }); await env.c.Farrowing.confirmRecord(); },
     async env => { env.fill({ 'accident-sow': 42, 'accident-date': '2026-10-09', 'accident-count': 1 }); await env.c.Farrowing.submitAccident(); },
     async env => { env.c.SowLocation.actionSowNo = '42'; env.fill({ 'death-date': '2026-10-09', 'death-count': 1 }); await env.c.SowLocation.submitDeath(); },
     async env => { env.c.PenTask.selectedPen = '2'; await env.c.PenTask.submit(); },
@@ -240,6 +250,267 @@ test('every domain mutation stops before changing data or hiding its input if pe
     assert.equal(env.hidden.length, 0, `action ${i}`);
     assert.equal(env.notices.length, 0, `action ${i}`);
   }
+});
+
+test('both mating entry points default to 全農デュロック; ハイポー is optional and never becomes the next default', async () => {
+  const env = screens();
+  env.c.Breeding.openMatingModal('42');
+  assert.equal(env.c.SemenMaker.read('status-maker-chips'), '全農デュロック');
+  env.c.SemenCollection.mount('status-semen-chips', '2026-10-09', 3);
+  await env.c.Breeding.confirmStatus();
+  assert.deepEqual(copy(env.c.OfflineSync.queue[0].meta), { semenCollectionDate: '2026-10-06', semenAgeDays: 3, semenMaker: '全農デュロック' });
+  env.c.Mating.open('42');
+  env.c.SemenMaker.select('mating-maker-chips', 'ハイポーデュロック');
+  await env.c.Mating.submit();
+  assert.equal(env.c.OfflineSync.queue[1].meta.semenMaker, 'ハイポーデュロック');
+  env.c.Mating.open('42');
+  assert.equal(env.c.SemenMaker.read('mating-maker-chips'), '全農デュロック');
+  const restarted = screens({ saved: env.saved });
+  restarted.c.Mating.open('42');
+  assert.equal(restarted.c.SemenMaker.read('mating-maker-chips'), '全農デュロック');
+  assert.equal(env.saved.has('breedingSemenMakerLast_v1'), false);
+});
+
+test('nursing group, foster, death and independent weaning are durable; dead weight stays blank and mother does not move', async () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.selectedSow = '42'; env.c.Nursing.selectedFarrowDate = '2026-10-01'; env.c.Nursing.selectedSize = '中';
+  env.fill({ 'ng-date': '2026-10-09', 'ng-count': '10', 'ng-memo': 'group' });
+  await env.c.Nursing.submitGroup();
+  env.c.Nursing.selectedFosterType = '里子入';
+  env.fill({ 'nf-date': '2026-10-09', 'nf-count': '2', 'nf-memo': 'foster' });
+  await env.c.Nursing.submitFoster();
+  env.fill({ 'nd-date': '2026-10-09', 'nd-count': '1', 'nd-cause': '圧死', 'nd-memo': 'death' });
+  await env.c.Nursing.submitDeath();
+  env.fill({ 'wean-date': '2026-10-09', 'wean-count': '11', 'wean-deaths': '1', 'wean-memo': 'wean' });
+  await env.c.Nursing.submitWeaning();
+  const restarted = screens({ saved: env.saved });
+  const item = restarted.c.Nursing.findItem('42');
+  assert.equal(item.groupCount, 10); assert.equal(item.fosterIn, 2); assert.equal(item.deaths, 1); assert.equal(item.currentCount, 11);
+  assert.equal(item.weaning.weaned, 11);
+  assert.equal(restarted.c.SowLocation.findSow('42').penNo, '2');
+  assert.equal(restarted.c.SowLocation.findSow('42').status, '');
+  assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['recordNursingGroup', 'recordNursingEvent', 'recordNursingEvent', 'recordNursingWeaning']);
+  assert.equal(restarted.c.OfflineSync.queue[2].args[6], '');
+  assert.equal(restarted.c.Farrowing.accidentList[0].weightKg, '');
+});
+
+test('split stillbirth counts enqueue with observation fields and add nursing only after durable acceptance', async () => {
+  for (const failSave of [true, false]) {
+    const env = screens({ failSave });
+    env.c.Farrowing.recordSowNo = '42';
+    env.fill({ 'farrow-record-date': '2026-10-09', 'farrow-record-total': '12', 'farrow-record-still-white': '1', 'farrow-record-still-black': '2',
+      'farrow-record-size': '中', 'farrow-record-variation': '均等', 'farrow-record-memo': 'memo' });
+    await env.c.Farrowing.confirmRecord();
+    if (failSave) { assert.equal(env.c.Nursing.list.length, 0); assert.equal(env.hidden.length, 0); }
+    else {
+      assert.equal(env.c.Nursing.findItem('42').currentCount, 9);
+      assert.deepEqual(copy(env.c.OfflineSync.queue[0].args), ['42', '2026-10-09', 12, 1, 2, '中', '均等', 'memo']);
+    }
+  }
+});
+
+test('mating plan undo keeps both ordered operations instead of deleting an operation another worker may be sending', async () => {
+  const env = screens();
+  await env.c.MatingPlan.toggle('42', '2', '育成');
+  assert.equal(env.c.MatingPlan.isChecked('42'), true);
+  await env.c.MatingPlan.toggle('42', '2', '育成');
+  assert.equal(env.c.MatingPlan.isChecked('42'), false);
+  assert.deepEqual(env.c.OfflineSync.queue.map(op => op.type), ['recordMatingPlan', 'deleteMatingPlan']);
+  const restarted = screens({ saved: env.saved });
+  assert.equal(restarted.c.MatingPlan.isChecked('42'), false);
+});
+
+test('new nursing and maker settings reject failed durable writes without hiding forms or mutating data', async () => {
+  const env = screens({ failSave: true });
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.selectedSow = '42'; env.c.Nursing.selectedFarrowDate = '2026-10-01'; env.c.Nursing.selectedSize = '中';
+  env.fill({ 'ng-date': '2026-10-09', 'ng-count': '10', 'nf-date': '2026-10-09', 'nf-count': '2', 'nd-date': '2026-10-09', 'nd-count': '1',
+    'wean-date': '2026-10-09', 'wean-count': '11', 'wean-deaths': '1' });
+  const before = env.snapshot();
+  await env.c.Nursing.submitGroup(); await env.c.Nursing.submitFoster(); await env.c.Nursing.submitDeath(); await env.c.Nursing.submitWeaning();
+  env.c.SemenMaker.load();
+  const makersBefore = copy(env.c.SemenMaker.list);
+  env.c.SemenMaker.draft = [{ name: 'New maker', color: 'red', active: true }];
+  const result = await env.c.SemenMaker.commitDraft();
+  assert.equal(result.ok, false);
+  assert.deepEqual(copy(env.c.SemenMaker.list), makersBefore);
+  assert.equal(env.c.SemenMaker.draft[0].name, 'New maker');
+  assert.deepEqual(env.snapshot(), before);
+  assert.equal(env.hidden.length, 0);
+});
+
+test('maker badges provide names as well as colors, and master ear labels are rendered as text', () => {
+  const env = screens();
+  const badge = env.c.Farrowing.makerHtml({ semenMakers: [
+    { name: '全農デュロック', color: 'blue' }, { name: 'ハイポーデュロック', color: 'orange' }
+  ] });
+  assert.match(badge, /全農デュロック/); assert.match(badge, /ハイポーデュロック/); assert.match(badge, /混在/);
+  env.c.SowCard.render({ info: { sowNo: '42', earTag: '<img src=x onerror=alert(1)>' }, currentPen: '2', timeline: [] });
+  assert.doesNotMatch(env.node('card-result').innerHTML, /<img/);
+  assert.match(env.node('card-result').innerHTML, /&lt;img/);
+});
+
+test('late month report reply cannot replace cached data after a local mutation and marks refresh necessary', () => {
+  const env = screens();
+  env.c.navigator.onLine = true;
+  let revision = 'before';
+  let success;
+  env.c.OfflineSync.mutationRevision = () => revision;
+  env.c.OfflineSync.hasUnresolved = () => env.c.OfflineSync.queue.length > 0;
+  const runner = { withSuccessHandler(fn) { success = fn; return this; }, withFailureHandler() { return this; }, getMatingLotReport() {} };
+  env.c.google = { script: { run: runner } };
+  env.c.Farrowing.ensureLotReportLoaded();
+  revision = 'after';
+  env.c.OfflineSync.queue.push({ id: 'new-input' });
+  success({ lots: [{ month: '2026-10', rows: [] }] });
+  assert.equal(env.c.Farrowing.lotReport, null);
+  assert.equal(env.c.Farrowing.lotNeedsRefresh, true);
+  assert.equal(env.c.Farrowing.lotLoading, false);
+  assert.equal(env.saved.has('hanshoku-kanri-okayama-v1:mating-lot-report'), false);
+});
+
+test('all death routes update the current nursing cycle once and preserve it on restart', async () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.SowLocation.actionSowNo = '42';
+  env.fill({ 'death-date': '2026-10-09', 'death-count': '2', 'death-cause': '圧死', 'death-memo': 'location' });
+  await env.c.SowLocation.submitDeath();
+  env.fill({ 'accident-sow': '42', 'accident-date': '2026-10-09', 'accident-count': '1', 'accident-cause': '下痢', 'accident-memo': 'schedule' });
+  await env.c.Farrowing.submitAccident();
+  env.c.Nursing.selectedSow = '42'; env.c.Nursing.selectedFarrowDate = '2026-10-01';
+  env.fill({ 'nd-date': '2026-10-09', 'nd-count': '1', 'nd-cause': '圧死', 'nd-memo': 'nursing' });
+  await env.c.Nursing.submitDeath();
+  for (const state of [env, screens({ saved: env.saved })]) {
+    const item = state.c.Nursing.findItem('42');
+    assert.equal(item.deaths, 4); assert.equal(item.currentCount, 7); assert.equal(item.events.length, 3);
+    assert.equal(state.c.Farrowing.accidentList.length, 3);
+    state.c.Nursing.openWeaningModal('42');
+    assert.equal(state.node('wean-count').value, 7);
+  }
+  const before = copy(env.c.Nursing.list);
+  env.c.Nursing.applyDeathLocal('42', '2026-09-30', 5, '圧死', 'previous cycle');
+  env.c.Nursing.applyDeathLocal('42', '2026-10-09', 5, '圧死', 'stale form', '2026-09-01');
+  assert.deepEqual(copy(env.c.Nursing.list), before);
+});
+
+test('failed legacy death saves leave nursing counts intact; old weaning updates the nursing badge', async () => {
+  const failed = screens({ failSave: true });
+  failed.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  failed.c.SowLocation.actionSowNo = '42';
+  failed.fill({ 'death-date': '2026-10-09', 'death-count': '2', 'accident-sow': '42', 'accident-date': '2026-10-09', 'accident-count': '2' });
+  const before = failed.snapshot();
+  await failed.c.SowLocation.submitDeath(); await failed.c.Farrowing.submitAccident();
+  assert.deepEqual(failed.snapshot(), before); assert.equal(failed.hidden.length, 0);
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Weaning.selectedSow = '42';
+  env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': '10', 'weaning-pen': '6' });
+  await env.c.Weaning.submit();
+  assert.deepEqual(copy(screens({ saved: env.saved }).c.Nursing.findItem('42').weaning), { date: '2026-10-09', weaned: 10, deaths: 0, memo: '' });
+});
+
+test('retirement removes new lists and loading a snapshot does not replay an older plan over the removal', async () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  await env.c.MatingPlan.toggle('42', '2', '育成');
+  env.c.SowLocation.actionSowNo = '42';
+  await env.c.SowLocation.actionRetire();
+  const restored = screens({ saved: env.saved });
+  restored.c.MatingPlan.setList(copy(restored.c.MatingPlan.list));
+  assert.equal(restored.c.MatingPlan.list.length, 0); assert.equal(restored.c.Nursing.list.length, 0);
+  assert.deepEqual(restored.c.OfflineSync.queue.map(op => op.type), ['recordMatingPlan', 'recordStatusChange']);
+});
+
+test('older or same-day farrowing input preserves nursing events and group counts', () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.applyDeathLocal('42', '2026-10-02', 1, '圧死', 'kept');
+  const item = env.c.Nursing.findItem('42'); item.groupCount = 9; item.currentCount = 8;
+  item.weaning = { date: '2026-10-08', weaned: 8, deaths: 1, memo: '' };
+  const before = copy(item);
+  env.c.Nursing.addLocalFarrowing('42', '2026-09-01', 14, 2);
+  assert.deepEqual(copy(item), before);
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 13, 2);
+  assert.equal(item.totalBorn, 13); assert.equal(item.groupCount, 9); assert.equal(item.currentCount, 8);
+  assert.deepEqual(copy(item.events), before.events); assert.deepEqual(copy(item.weaning), before.weaning);
+});
+
+test('current farrowing and weaning history edits/deletes update nursing; past-cycle edits cannot overwrite it', async () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.applyDeathLocal('42', '2026-10-03', 1, '圧死', 'kept');
+  env.c.Nursing.applyWeaningLocal('42', '2026-10-08', 10, 1, 'kept memo');
+  const card = { info: { sowNo: '42' }, currentPen: '2', timeline: [
+    { event: '分娩', date: '2026-10-01', _total: 12, _still: 1 },
+    { event: '離乳', date: '2026-10-08', _weaned: 10, _deaths: 1 }
+  ] };
+  env.c.SowCard.saveCached('42', card); env.c.SowCard.render(card);
+  env.c.SowCard.openEdit(0);
+  env.fill({ 'history-edit-date': '2026-09-30', 'history-edit-total': '13', 'history-edit-still': '1' });
+  await env.c.SowCard.submitEdit();
+  let item = env.c.Nursing.findItem('42');
+  assert.equal(item.farrowDate, '2026-09-30'); assert.equal(item.liveBorn, 12); assert.equal(item.currentCount, 11); assert.equal(item.events.length, 1);
+  env.c.SowCard.openEdit(1);
+  env.fill({ 'history-edit-date': '2026-10-09', 'history-edit-weaned': '11', 'history-edit-deaths': '1' });
+  await env.c.SowCard.submitEdit();
+  assert.deepEqual(copy(item.weaning), { date: '2026-10-09', weaned: 11, deaths: 1, memo: 'kept memo' });
+  env.c.Nursing.applyHistoryChangeLocal('42', '分娩', { date: '2026-09-01', _total: 10, _still: 0 }, { date: '2026-09-02', _total: 11, _still: 0 });
+  assert.equal(item.farrowDate, '2026-09-30');
+  await env.c.SowCard.confirmDeleteWeaning('42', '2026-10-09', 11, 1);
+  assert.equal(item.weaning, null);
+  await env.c.SowCard.confirmDeleteFarrowing('42', '2026-09-30', 13, 1);
+  assert.equal(screens({ saved: env.saved }).c.Nursing.list.length, 0);
+});
+
+test('independently weaned sow opens a movement-only form instead of a second weaning registration', async () => {
+  const env = screens();
+  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.applyWeaningLocal('42', '2026-10-09', 10, 1, '');
+  env.c.SowLocation.list[0].area = '分娩舎';
+  env.c.Weaning.render();
+  assert.match(env.node('weaning-list').innerHTML, /離乳記録済み/); assert.match(env.node('weaning-list').innerHTML, /繁殖舎へ移動/);
+  env.c.Weaning.open('42', '100');
+  assert.equal(env.c.SowLocation.moveSowNo, '42');
+  env.fill({ 'loc-move-date': '2026-10-09', 'loc-move-pen': '6' });
+  await env.c.SowLocation.submitMove();
+  assert.deepEqual(env.c.OfflineSync.queue.map(op => op.type), ['recordMovement']);
+});
+
+test('linked sow master blocks opening and saving without adding or removing queued records', async () => {
+  const env = screens();
+  const prior = { id: 'existing-input', type: 'recordBTValue', args: ['42', 40, '2026-10-09'] };
+  env.c.OfflineSync.queue.push(prior);
+  let shown = 0;
+  env.c.App.showModal = () => { shown++; };
+  env.c.App.sowMasterReadOnly = true;
+  env.c.Nursing.openSowMasterModal({ sowNo: '42' });
+  env.fill({ 'sm-sow-no': '42', 'sm-birth-date': '2025-01-01', 'sm-ear-tag': 'changed' });
+  await env.c.Nursing.submitSowMaster();
+  assert.equal(shown, 0); assert.equal(env.hidden.length, 0);
+  assert.deepEqual(env.c.OfflineSync.queue, [prior]);
+  assert.equal(env.notices.at(-1), '母豚情報は連携元のスプレッドシートで編集してください');
+  // Another tab may already have received the read-only flag while this view was open.
+  env.c.App.sowMasterReadOnly = false;
+  env.c.App.readSnapshot = () => ({ sowMasterReadOnly: true });
+  await env.c.Nursing.submitSowMaster();
+  assert.equal(env.c.App.sowMasterReadOnly, true);
+  assert.deepEqual(env.c.OfflineSync.queue, [prior]);
+});
+
+test('sow master read-only metadata survives snapshots and omitted legacy flags without disabling ordinary source sheets', () => {
+  const env = screens();
+  env.c.__authToken = '';
+  env.c.document.addEventListener = () => {};
+  vm.runInContext(fs.readFileSync(path.join(root, 'js_app.js'), 'utf8'), env.c);
+  env.c.App.applyData({ sowMasterReadOnly: true }, false, true);
+  assert.equal(env.c.App.snapshotData().sowMasterReadOnly, true);
+  env.c.App.applyData({}, false, true);
+  env.c.App.writeSnapshot({ morningList: [] });
+  assert.equal(env.c.App.readSnapshot().sowMasterReadOnly, true);
+  env.c.App.applyData({ sowMasterReadOnly: false }, false, true);
+  env.c.App.writeSnapshot(env.c.App.snapshotData());
+  assert.equal(env.c.App.readSnapshot().sowMasterReadOnly, false);
 });
 
 test('GitHub Pages and Apps Script screen implementations match', async () => {

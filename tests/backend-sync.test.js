@@ -10,6 +10,7 @@ function sheet(rows = []) {
   return {
     rows, beforeWrite: null,
     getLastRow() { return rows.length; },
+    getLastColumn() { return rows.reduce((n, row) => Math.max(n, row.length), 0); },
     getDataRange() { return this.getRange(1, 1, rows.length, 20); },
     getRange(row, column, height = 1, width = 1) {
       const owner = this;
@@ -81,7 +82,7 @@ function environment() {
       toDateString: date => date instanceof Date ? [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-') : String(date)
     };
     vm.createContext(api);
-    for (const file of ['auth.js', 'offline_sync.js', 'webapp.js', 'api_breeding.js', 'api_pentask.js', 'api_sow.js']) {
+    for (const file of ['auth.js', 'offline_sync.js', 'webapp.js', 'api_breeding.js', 'api_pentask.js', 'api_sow.js', 'api_production_analysis.js', 'api_semen_maker.js', 'api_nursing.js', 'api_mating_plan.js', 'sow_history_index.js']) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'apps-script-project', file), 'utf8'), api, { filename: file });
     }
     api.upsertCurrentRow_ = () => {};
@@ -253,6 +254,7 @@ test('all append operations and combined weaning/movement replay without duplica
   const env = environment(), api = env.createApi();
   api.ensureCurrentStatusSheet_ = () => ({});
   api.findCurrentRow_ = () => ({ row: { area: '分娩舎' } });
+  api.getCurrentStatusRows_ = () => [{ sowNo: 'TEST-ONLY', area: '分娩舎' }];
   const operations = [
     ['recordMovement', ['TEST-ONLY', '1', '2026-10-09']],
     ['recordBTValue', ['TEST-ONLY', 38, '2026-10-09']],

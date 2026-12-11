@@ -1,0 +1,507 @@
+const { test, expect, chromium } = require('@playwright/test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const appUrl = 'http://127.0.0.1:8765/hanshoku-kanri-okayama/';
+const namespace = 'hanshoku-kanri-okayama-v1';
+const recordDate = '2026-12-11';
+const snapshot = {
+  morningList: ['900', '903'].map((sowNo, i) => ({
+    sowNo, penNo: String(i + 1), reason: '育成', status: '', btHistory: []
+  })),
+  locationList: [
+    { sowNo: '900', penNo: '1', area: '繁殖舎', latestMoveDate: '2026-12-01', status: '', info: '育成' },
+    { sowNo: '903', penNo: '2', area: '繁殖舎', latestMoveDate: '2026-12-01', status: '', info: '育成' },
+    { sowNo: '901', penNo: '1001', area: '分娩舎', latestMoveDate: '2026-12-01', status: '', info: '分娩予定' },
+    { sowNo: '902', penNo: '1002', area: '分娩舎', latestMoveDate: '2026-12-01', status: '', info: '哺乳中' }
+  ],
+  farrowingList: [
+    { sowNo: '901', penNo: '1001', matingDate: '2026-08-24', daysSinceMate: 109, dueDate: '2026-12-16',
+      semenMaker: '全農デュロック', semenMakerColor: 'blue' },
+    { sowNo: '904', penNo: '1003', matingDate: '2026-08-24', daysSinceMate: 109, dueDate: '2026-12-16',
+      semenMaker: 'ハイポーデュロック', semenMakerColor: 'orange', semenMakers: [
+        { name: 'ハイポーデュロック', color: 'orange' }, { name: '全農デュロック', color: 'blue' }
+      ] }
+  ],
+  nursingList: [{ sowNo: '902', penNo: '1002', area: '分娩舎', farrowDate: '2026-12-01', ageDays: 10,
+    totalBorn: 13, stillBorn: 1, liveBorn: 12, groupCount: null, sizeClass: '', groupDate: '', groupMemo: '',
+    fosterIn: 0, fosterOut: 0, deaths: 0, currentCount: 12, events: [], weaning: null }],
+  semenMakers: [
+    { name: '全農デュロック', color: 'blue', active: true },
+    { name: 'ハイポーデュロック', color: 'orange', active: true }
+  ],
+  postMatingList: [], accidentList: [], reheatCheckList: [], pregnancyCheckList: [], penTaskList: [], matingPlanList: [],
+  penList: [
+    ...['1', '2', '12', '58'].map(penNo => ({ penNo, area: '繁殖舎' })),
+    ...['1001', '1002', '1003', '1011'].map(penNo => ({ penNo, area: '分娩舎' }))
+  ],
+  penTaskConfig: { breedingTypes: ['ワクチン'], farrowingTypes: ['鉄剤'], days: { 'ワクチン': 21, '鉄剤': 3 } },
+  sowCards: { '903': { info: { sowNo: '903', earTag: '' }, currentPen: '2', timeline: [] } }
+};
+
+async function openOffline(browser, serviceWorkers = 'allow') {
+  const context = await browser.newContext({ serviceWorkers });
+  await context.addInitScript(({ namespace, snapshot }) => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+    if (localStorage.getItem(namespace + ':kibi-fixture-seeded')) return;
+    localStorage.setItem(namespace + ':auth-token', 'fixture-token');
+    localStorage.setItem(namespace + ':data-snapshot', JSON.stringify(snapshot));
+    localStorage.setItem(namespace + ':kibi-fixture-seeded', '1');
+  }, { namespace, snapshot });
+  // The test server rewrites the backend URL, and this additional boundary blocks
+  // every non-local request even if an asset accidentally contains a live URL.
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== '127.0.0.1' || url.pathname === '/mock-backend') {
+      return route.abort('internetdisconnected');
+    }
+    return route.continue();
+  });
+  const page = await context.newPage();
+  await page.goto(appUrl);
+  await expect(page.locator('#card-900')).toBeVisible();
+  if (serviceWorkers === 'allow') {
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  }
+  await context.setOffline(true);
+  return { context, page };
+}
+
+async function durableState(page) {
+  return page.evaluate(async () => ({
+    queue: OfflineSync.loadQueue(),
+    backgroundQueue: await PwaSyncStore.getOperations(),
+    nursing: Nursing.list,
+    locations: SowLocation.list,
+    accidents: Farrowing.accidentList
+  }));
+}
+
+async function expectDurableCount(page, count) {
+  await expect.poll(async () => (await durableState(page)).queue.length).toBe(count);
+  await expect.poll(async () => (await durableState(page)).backgroundQueue.length).toBe(count);
+  await expect(page.locator('#sync-status')).toHaveText('通信待ち ' + count);
+}
+
+async function showNursing(page) {
+  await page.locator('[data-page="farrowing"]').click();
+  await page.locator('#farrow-subtab-nursing').click();
+  await expect(page.locator('#nursing-list .nursing-card')).toContainText('No.902');
+}
+
+test('連携元で管理する母豚情報は編集先を案内し、再起動後も新しい保存待ちを作らず既存記録を保つ', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('#card-900 .btn-bt').click();
+    await page.locator('#bt-value').fill('40');
+    await page.locator('#bt-date').fill(recordDate);
+    await page.locator('#bt-modal .submit-btn').click();
+    await expectDurableCount(page, 1);
+    const before = (await durableState(page)).queue;
+    await page.evaluate(() => App.applyData(Object.assign(App.snapshotData(), { sowMasterReadOnly: true }), true, true));
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('[data-page="location"]').click();
+      await expect(page.locator('.btn-register-sm')).toHaveText('母豚情報の編集先');
+      await page.locator('.btn-register-sm').click();
+      await expect(page.locator('#sow-master-modal')).toBeHidden();
+      await expect(page.locator('#toast')).toHaveText('母豚情報は連携元のスプレッドシートで編集してください');
+      await page.evaluate(() => App.navigateTo('sowcard', { sowNo: '903' }));
+      await page.locator('#card-result').getByRole('button', { name: '生年月日編集', exact: true }).click();
+      await expect(page.locator('#sow-master-modal')).toBeHidden();
+      await expectDurableCount(page, 1);
+      expect((await durableState(page)).queue.map(op => [op.id, op.type, op.args])).toEqual(before.map(op => [op.id, op.type, op.args]));
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem(App.snapshotKey)).sowMasterReadOnly)).toBe(true);
+    }
+  } finally { await context.close(); }
+});
+
+test('両方の種付入口で全農が初期選択され、選んだメーカーを圏外でも二重保存して再起動後に保つ', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('#card-900 .btn-mate').click();
+    await expect(page.locator('#status-maker-chips .maker-chip.selected')).toHaveText('全農デュロック');
+    await page.locator('#status-date').fill(recordDate);
+    await page.locator('#status-modal .submit-btn').click();
+    await expect(page.locator('#status-modal')).toBeHidden();
+    await expectDurableCount(page, 1);
+
+    await page.evaluate(() => App.navigateTo('sowcard', { sowNo: '903' }));
+    await page.locator('#card-result').getByRole('button', { name: '種付登録', exact: true }).click();
+    await expect(page.locator('#mating-maker-chips .maker-chip.selected')).toHaveText('全農デュロック');
+    await page.locator('#mating-maker-chips').getByRole('button', { name: 'ハイポーデュロック', exact: true }).click();
+    await page.locator('#mating-date').fill(recordDate);
+    await page.locator('#mating-modal .submit-btn').click();
+    await expect(page.locator('#mating-modal')).toBeHidden();
+    await expectDurableCount(page, 2);
+
+    const before = await durableState(page);
+    expect(before.queue.map(op => ({ type: op.type, args: op.args, maker: op.semenMaker }))).toEqual([
+      { type: 'recordMating', args: ['900', recordDate], maker: '全農デュロック' },
+      { type: 'recordMating', args: ['903', recordDate], maker: 'ハイポーデュロック' }
+    ]);
+    expect(before.backgroundQueue.map(op => op.semenMaker).sort()).toEqual(['ハイポーデュロック', '全農デュロック'].sort());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expectDurableCount(page, 2);
+    expect((await durableState(page)).queue.map(op => [op.id, op.semenMaker])).toEqual(before.queue.map(op => [op.id, op.semenMaker]));
+
+    await page.locator('#card-900 .btn-mate').click();
+    await expect(page.locator('#status-maker-chips .maker-chip.selected')).toHaveText('全農デュロック');
+  } finally { await context.close(); }
+});
+
+test('耳切りの識別に使うメーカー名と混在表示を分娩予定・分娩入力の両方で確認できる', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('[data-page="farrowing"]').click();
+    const single = page.locator('#farrowing-list tbody tr').filter({ hasText: '901' });
+    const mixed = page.locator('#farrowing-list tbody tr').filter({ hasText: '904' });
+    await expect(single.locator('.maker-badge')).toHaveText('全農デュロック');
+    await expect(single.locator('.maker-cell')).toHaveCSS('box-shadow', /rgb\(25, 103, 210\)/);
+    await expect(mixed.locator('.maker-badge')).toHaveText(['ハイポーデュロック', '全農デュロック']);
+    await expect(mixed.locator('.maker-mixed')).toHaveText('混在');
+    await mixed.getByRole('button', { name: '分娩', exact: true }).click();
+    await expect(page.locator('#farrow-record-maker')).toBeVisible();
+    await expect(page.locator('#farrow-record-maker')).toContainText('ハイポーデュロック');
+    await expect(page.locator('#farrow-record-maker')).toContainText('全農デュロック');
+    expect((await durableState(page)).queue).toEqual([]);
+  } finally { await context.close(); }
+});
+
+test('死亡登録の体重欄がなく、従来の事故入口でも列位置を維持した空値で保存する', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await expect(page.locator('input[id*="weight"], input[name*="weight"]')).toHaveCount(0);
+    await showNursing(page);
+    await page.locator('#nursing-list .n-btn-death').click();
+    await expect(page.locator('#nursing-death-modal')).toBeVisible();
+    await expect(page.locator('#nursing-death-modal')).not.toContainText('体重');
+    await page.locator('#nursing-death-modal .modal-close').click();
+
+    await page.evaluate(() => SowLocation.openDeathModal('902'));
+    await expect(page.locator('#death-modal')).not.toContainText('体重');
+    await page.locator('#death-date').fill(recordDate);
+    await page.locator('#death-count').fill('2');
+    await page.locator('#death-cause').selectOption('圧死');
+    await page.locator('#death-memo').fill('検証用の画面内記録');
+    await page.locator('#death-submit').click();
+    await expect(page.locator('#death-modal')).toBeHidden();
+    await expectDurableCount(page, 1);
+    expect((await durableState(page)).queue[0]).toMatchObject({
+      type: 'recordNursingAccident', args: ['902', recordDate, 2, '圧死', '', '検証用の画面内記録']
+    });
+  } finally { await context.close(); }
+});
+
+test('旧画面の死亡2入口も哺乳頭数と離乳初期値へ反映され、圏外再起動で二重計上しない', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('[data-page="location"]').click();
+    await page.locator('#location-list .list-item').filter({ hasText: 'No.902' }).click();
+    await page.locator('#loc-action-sheet').getByRole('button', { name: '死亡登録', exact: true }).click();
+    await page.locator('#death-date').fill(recordDate);
+    await page.locator('#death-count').fill('2');
+    await page.locator('#death-cause').selectOption('圧死');
+    await page.locator('#death-submit').click();
+    await expect(page.locator('#death-modal')).toBeHidden();
+    await expectDurableCount(page, 1);
+    await showNursing(page);
+    await expect(page.locator('#nursing-list .ns-now')).toHaveText('10頭');
+
+    await page.locator('#farrow-subtab-schedule').click();
+    await page.locator('#accident-section .section-toggle').click();
+    await page.locator('#accident-date').fill(recordDate);
+    await page.locator('#accident-sow').fill('902');
+    await page.locator('#accident-count').fill('1');
+    await page.locator('#accident-cause').selectOption('虚弱');
+    await page.locator('#accident-submit').click();
+    await expectDurableCount(page, 2);
+    const before = await durableState(page);
+    expect(before.queue.map(op => op.type)).toEqual(['recordNursingAccident', 'recordNursingAccident']);
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) await page.reload({ waitUntil: 'domcontentloaded' });
+      await expectDurableCount(page, 2);
+      await showNursing(page);
+      await expect(page.locator('#nursing-list .ns-now')).toHaveText('9頭');
+      await page.locator('#nursing-list .n-btn-wean').click();
+      await expect(page.locator('#wean-count')).toHaveValue('9');
+      await page.locator('#nursing-weaning-modal .modal-close').click();
+      const saved = await durableState(page);
+      expect(saved.nursing[0]).toMatchObject({ deaths: 3, currentCount: 9 });
+      expect(saved.nursing[0].events).toHaveLength(2);
+      expect(saved.accidents).toHaveLength(2);
+      expect(saved.queue.map(op => op.id)).toEqual(before.queue.map(op => op.id));
+    }
+  } finally { await context.close(); }
+});
+
+test('種付チェック後の廃用で計画と哺乳対象から消え、圏外再起動でも復活しない', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.locator('#card-900 .btn-plan').click();
+    await expectDurableCount(page, 1);
+    await expect(page.locator('#plan-toggle-label')).toContainText('1頭');
+    page.on('dialog', dialog => dialog.accept());
+    await page.locator('[data-page="location"]').click();
+    for (const [index, sowNo] of ['900', '902'].entries()) {
+      await page.locator('#location-list .list-item').filter({ hasText: 'No.' + sowNo }).click();
+      await page.locator('#loc-action-sheet').getByRole('button', { name: '廃用', exact: true }).click();
+      await expectDurableCount(page, index + 2);
+      await expect(page.locator('#location-list .list-item').filter({ hasText: 'No.' + sowNo })).toHaveCount(0);
+    }
+    const before = await durableState(page);
+    expect(before.queue.map(op => [op.type, op.args[0]])).toEqual([
+      ['recordMatingPlan', '900'], ['recordStatusChange', '900'], ['recordStatusChange', '902']
+    ]);
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) await page.reload({ waitUntil: 'domcontentloaded' });
+      await expectDurableCount(page, 3);
+      expect(await page.evaluate(() => MatingPlan.list)).toEqual([]);
+      const saved = await durableState(page);
+      expect(saved.nursing).toEqual([]);
+      expect(saved.locations.map(s => s.sowNo)).not.toContain('900');
+      expect(saved.locations.map(s => s.sowNo)).not.toContain('902');
+      expect(saved.queue.map(op => op.id)).toEqual(before.queue.map(op => op.id));
+      await page.locator('[data-page="breeding"]').click();
+      await expect(page.locator('#plan-toggle-label')).toContainText('0頭');
+      await expect(page.locator('#card-900')).toHaveCount(0);
+      await page.locator('[data-page="farrowing"]').click();
+      await page.locator('#farrow-subtab-nursing').click();
+      await expect(page.locator('#nursing-list .nursing-card')).toHaveCount(0);
+    }
+  } finally { await context.close(); }
+});
+
+test('圏外の群編成・里子・死亡が即時反映され、再起動後も頭数と全操作IDを保持する', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await showNursing(page);
+    await page.locator('#nursing-list .n-btn-group').click();
+    await page.locator('#ng-date').fill(recordDate);
+    await page.locator('#ng-count').fill('11');
+    await page.locator('#ng-size-chips').getByRole('button', { name: '中', exact: true }).click();
+    await page.locator('#ng-memo').fill('群の確認');
+    await page.locator('#nursing-group-modal .submit-btn').click();
+    await expect(page.locator('#nursing-group-modal')).toBeHidden();
+    await expectDurableCount(page, 1);
+    await expect(page.locator('#nursing-list .ns-now')).toHaveText('11頭');
+
+    await page.locator('#nursing-list .n-btn-foster').click();
+    await page.locator('#nf-date').fill(recordDate);
+    await page.locator('#nf-count').fill('2');
+    await page.locator('#nursing-foster-modal .submit-btn').click();
+    await expect(page.locator('#nursing-foster-modal')).toBeHidden();
+    await expectDurableCount(page, 2);
+    await expect(page.locator('#nursing-list .ns-now')).toHaveText('13頭');
+
+    await page.locator('#nursing-list .n-btn-death').click();
+    await page.locator('#nd-date').fill(recordDate);
+    await page.locator('#nd-count').fill('1');
+    await page.locator('#nd-cause').selectOption('下痢');
+    await page.locator('#nursing-death-modal .submit-btn').click();
+    await expect(page.locator('#nursing-death-modal')).toBeHidden();
+    await expectDurableCount(page, 3);
+    await expect(page.locator('#nursing-list .ns-now')).toHaveText('12頭');
+
+    const before = await durableState(page);
+    expect(before.queue.map(op => [op.type, op.args])).toEqual([
+      ['recordNursingGroup', ['902', '2026-12-01', recordDate, 11, '中', '群の確認']],
+      ['recordNursingEvent', ['902', '2026-12-01', recordDate, '里子入', 2, '', '', '']],
+      ['recordNursingEvent', ['902', '2026-12-01', recordDate, '死亡', 1, '下痢', '', '']]
+    ]);
+    expect(new Set(before.queue.map(op => op.id)).size).toBe(3);
+    expect(before.backgroundQueue.map(op => op.id).sort()).toEqual(before.queue.map(op => op.id).sort());
+    for (let pass = 0; pass < 2; pass++) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expectDurableCount(page, 3);
+      await showNursing(page);
+      await expect(page.locator('#nursing-list .ns-now')).toHaveText('12頭');
+      const after = await durableState(page);
+      expect(after.nursing[0]).toMatchObject({ groupCount: 11, sizeClass: '中', fosterIn: 2, deaths: 1, currentCount: 12 });
+      expect(after.nursing[0].events).toHaveLength(3);
+      expect(after.accidents).toHaveLength(1);
+      expect(after.queue.map(op => op.id)).toEqual(before.queue.map(op => op.id));
+    }
+  } finally { await context.close(); }
+});
+
+test('哺乳の離乳記録は場所を変えず、既存の離乳・繁殖舎移動も別操作として残る', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await showNursing(page);
+    await page.locator('#nursing-list .n-btn-wean').click();
+    await expect(page.locator('#nursing-weaning-modal')).toBeVisible();
+    await expect(page.locator('#weaning-modal')).toBeHidden();
+    await page.locator('#wean-date').fill(recordDate);
+    await page.locator('#wean-count').fill('10');
+    await page.locator('#wean-deaths').fill('2');
+    await page.locator('#nursing-weaning-modal .submit-btn').click();
+    await expect(page.locator('#nursing-weaning-modal')).toBeHidden();
+    await expectDurableCount(page, 1);
+    let saved = await durableState(page);
+    expect(saved.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '1002', area: '分娩舎' });
+    expect(saved.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
+    expect(saved.queue[0]).toMatchObject({ type: 'recordNursingWeaning', args: ['902', recordDate, 10, 2, ''] });
+
+    await page.locator('[data-page="weaning"]').click();
+    await page.locator('#weaning-list .card').filter({ hasText: 'No.901' }).getByRole('button', { name: '離乳登録' }).click();
+    await expect(page.locator('#weaning-modal')).toBeVisible();
+    await expect(page.locator('#nursing-weaning-modal')).toBeHidden();
+    await page.locator('#weaning-date').fill(recordDate);
+    await page.locator('#weaning-count').fill('9');
+    await page.locator('#weaning-pen').fill('58');
+    await page.locator('#weaning-modal .submit-btn').click();
+    await expect(page.locator('#weaning-modal')).toBeHidden();
+    await expectDurableCount(page, 2);
+    saved = await durableState(page);
+    expect(saved.queue[1]).toMatchObject({ type: 'recordWeaning', args: ['901', recordDate, 9, '58'] });
+    expect(saved.locations.find(s => s.sowNo === '901')).toMatchObject({ penNo: '58', area: '繁殖舎' });
+
+    const alreadyWeaned = page.locator('#weaning-list .card').filter({ hasText: 'No.902' });
+    await expect(alreadyWeaned).toContainText('離乳記録済み');
+    await expect(alreadyWeaned.getByRole('button', { name: '離乳登録', exact: true })).toHaveCount(0);
+    await alreadyWeaned.getByRole('button', { name: '繁殖舎へ移動', exact: true }).click();
+    await expect(page.locator('#loc-move-modal')).toBeVisible();
+    await expect(page.locator('#weaning-modal')).toBeHidden();
+    await page.locator('#loc-move-date').fill(recordDate);
+    await page.locator('#loc-move-pen').fill('12');
+    await page.locator('#loc-move-modal .submit-btn').click();
+    await expect(page.locator('#loc-move-modal')).toBeHidden();
+    await expectDurableCount(page, 3);
+    saved = await durableState(page);
+    expect(saved.queue[2]).toMatchObject({ type: 'recordMovement', args: ['902', '12', recordDate] });
+    expect(saved.queue.filter(op => /Weaning/.test(op.type) && op.args[0] === '902')).toHaveLength(1);
+    expect(saved.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expectDurableCount(page, 3);
+    const after = await durableState(page);
+    expect(after.queue.map(op => [op.id, op.type, op.args])).toEqual(saved.queue.map(op => [op.id, op.type, op.args]));
+    expect(after.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '12', area: '繁殖舎' });
+    expect(after.nursing[0].weaning).toMatchObject({ date: recordDate, weaned: 10, deaths: 2 });
+    expect(after.locations.find(s => s.sowNo === '901')).toMatchObject({ penNo: '58', area: '繁殖舎' });
+  } finally { await context.close(); }
+});
+
+async function enterMatingWithMetadata(page) {
+  await page.locator('#card-900 .btn-mate').click();
+  await page.locator('#status-date').fill(recordDate);
+  await page.locator('#status-maker-chips').getByRole('button', { name: 'ハイポーデュロック', exact: true }).click();
+  await page.locator('#status-semen-chips button[data-age="1"]').click();
+  await page.locator('#status-modal .submit-btn').click();
+  await expect(page.locator('#status-modal')).toBeHidden();
+  await expectDurableCount(page, 1);
+  return page.evaluate(() => OfflineSync.loadQueue()[0].id);
+}
+
+function expectedMatingPayload(id) {
+  return { id, type: 'recordMating', args: ['900', recordDate],
+    semenMaker: 'ハイポーデュロック', semenCollectionDate: '2026-12-10', semenAgeDays: 1 };
+}
+
+async function fulfillMock(route, delivered) {
+  const url = new URL(route.request().url());
+  const method = url.searchParams.get('method');
+  let result;
+  if (method === 'ping') {
+    result = { reachable: true, authenticated: true, status: 'online', protocolVersion: 2 };
+  } else if (method === 'executeQueuedOperation') {
+    delivered.push(JSON.parse(url.searchParams.get('payload'))[0]);
+    result = { success: true };
+  } else {
+    result = snapshot;
+  }
+  const response = { requestId: url.searchParams.get('requestId'), ok: true, result };
+  const json = url.searchParams.get('transport') === 'json';
+  await route.fulfill({ contentType: json ? 'application/json' : 'application/javascript',
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    body: json ? JSON.stringify(response) : 'PwaJsonp.handle(' + JSON.stringify(response) + ');' });
+}
+
+test('画面を開いたまま通信復旧するとメーカー・採取日・日齢が同じ操作IDでサーバーへ届く', async ({ browser }) => {
+  const { context, page } = await openOffline(browser, 'block');
+  try {
+    const id = await enterMatingWithMetadata(page);
+    const delivered = [];
+    await context.route('**/mock-backend**', route => fulfillMock(route, delivered));
+    await context.setOffline(false);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect(page.locator('#sync-status')).toHaveText('同期済');
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject(expectedMatingPayload(id));
+    expect(delivered[0]).not.toHaveProperty('localPatch');
+    expect((await durableState(page)).queue).toEqual([]);
+  } finally { await context.close(); }
+});
+
+test('全画面を閉じてもBackground Syncがメーカー・採取日・日齢を失わず送信する', async () => {
+  // A fresh normal profile permits Chrome's real Background Sync event, unlike incognito.
+  const tempRoot = path.resolve(os.tmpdir());
+  const profile = fs.mkdtempSync(path.join(tempRoot, 'kibi-v165-background-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(profile, { headless: true,
+      channel: process.env.PLAYWRIGHT_CHANNEL || 'chromium',
+      ignoreDefaultArgs: ['--disable-background-networking'] });
+    await context.grantPermissions(['background-sync'], { origin: new URL(appUrl).origin });
+    await context.addInitScript(({ namespace, snapshot }) => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
+      if (localStorage.getItem(namespace + ':kibi-worker-fixture')) return;
+      localStorage.setItem(namespace + ':auth-token', 'fixture-token');
+      localStorage.setItem(namespace + ':data-snapshot', JSON.stringify(snapshot));
+      localStorage.setItem(namespace + ':kibi-worker-fixture', '1');
+    }, { namespace, snapshot });
+    const cdp = await context.newCDPSession(context.pages()[0]);
+    let registrationId;
+    cdp.on('ServiceWorker.workerRegistrationUpdated', event => {
+      for (const registration of event.registrations) {
+        if (registration.scopeURL === appUrl) registrationId = registration.registrationId;
+      }
+    });
+    await cdp.send('ServiceWorker.enable');
+    let networkAvailable = false;
+    const delivered = [];
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== '127.0.0.1') return route.abort('internetdisconnected');
+      if (url.pathname === '/mock-backend') {
+        return networkAvailable ? fulfillMock(route, delivered) : route.abort('internetdisconnected');
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    await page.goto(appUrl);
+    await expect(page.locator('#card-900')).toBeVisible();
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const worker = context.serviceWorkers()[0];
+    const id = await enterMatingWithMetadata(page);
+    await expect.poll(() => registrationId).toBeTruthy();
+    await page.close();
+    await worker.evaluate(async () => { if (backgroundSyncRunning) await backgroundSyncRunning.catch(() => {}); });
+    networkAvailable = true;
+    await cdp.send('ServiceWorker.dispatchSyncEvent', { origin: new URL(appUrl).origin, registrationId,
+      tag: 'okayama-pending-operations', lastChance: false });
+    await expect.poll(() => delivered.length).toBe(1);
+    expect(delivered[0]).toMatchObject(expectedMatingPayload(id));
+    expect(delivered[0]).not.toHaveProperty('localPatch');
+    const saved = await worker.evaluate(async () => {
+      if (backgroundSyncRunning) await backgroundSyncRunning.catch(() => {});
+      return { windows: (await self.clients.matchAll({ type: 'window' })).length,
+        queue: await PwaSyncStore.getOperations(), acknowledged: await PwaSyncStore.consumeAcknowledgements() };
+    });
+    expect(saved.windows).toBe(0);
+    expect(saved.queue).toEqual([]);
+    expect(saved.acknowledged).toContain(id);
+  } finally {
+    if (context) await context.close();
+    const resolved = path.resolve(profile);
+    if (path.dirname(resolved) !== tempRoot || !path.basename(resolved).startsWith('kibi-v165-background-')) {
+      throw new Error('Unexpected temporary browser profile path');
+    }
+    fs.rmSync(resolved, { recursive: true, force: true });
+  }
+});

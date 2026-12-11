@@ -36,6 +36,19 @@ test('legacy migration preserves IDs, auth queue and missing-delete failures wit
   assert.equal(sync.queue.length,3); assert.equal(sync.queue.find(x=>x.id==='a').state,'pending');
   assert.equal(sync.queue.find(x=>x.id==='b').state,'auth'); assert.equal(sync.failedCount(),1);
 });
+
+test('foreground sends persisted semen metadata after reload without leaking local snapshot patches', async () => {
+  const h=setup(); h.setNetwork('offline');
+  const meta={semenMaker:'ハイポーデュロック',semenCollectionDate:'2026-12-10',semenAgeDays:1};
+  const id=await h.sync.enqueueDurably('recordMating',['900','2026-12-11'],{},meta);
+  const op=h.sync.loadQueue()[0]; op.localPatch={version:1,change:null}; h.sync.persist(op);
+  const restarted=setup(h.storage); await restarted.tick();
+  const sent=restarted.calls[0].op;
+  assert.equal(sent.id,id);
+  for(const key of Object.keys(meta)) assert.equal(sent[key],meta[key]);
+  assert.equal('localPatch' in sent,false);
+  assert.equal(restarted.sync.loadQueue().length,0);
+});
 test('corrupt queue is preserved verbatim and refuses false saved success', () => {
   const store=makeStore(); store.setItem(key,'[broken'); const {sync}=setup(store); let applied=false;
   assert.equal(sync.enqueue('recordBTValue',[],{applyLocal(){applied=true;}}),null);

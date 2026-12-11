@@ -7,6 +7,8 @@ const snapshot = {
   morningList: ['900', '901'].map((sowNo, i) => ({ sowNo, penNo: String(i + 1), reason: '育成', status: '', btHistory: [] })),
   locationList: ['900', '901'].map((sowNo, i) => ({ sowNo, penNo: String(i + 1), area: '繁殖舎', latestMoveDate: '2026-10-01', status: '', info: '育成' })),
   postMatingList: [], farrowingList: [], accidentList: [], reheatCheckList: [], pregnancyCheckList: [], penTaskList: [],
+  nursingList: ['900', '901'].map(sowNo => ({ sowNo, penNo: '1', area: '繁殖舎', farrowDate: '2026-10-01', ageDays: 8,
+    totalBorn: 12, stillBorn: 0, liveBorn: 12, groupCount: null, fosterIn: 0, fosterOut: 0, deaths: 0, currentCount: 12, events: [], weaning: null })),
   penList: ['1', '2', '12', '13'].map(penNo => ({ penNo, area: '繁殖舎' })),
   penTaskConfig: { breedingTypes: ['ワクチン'], farrowingTypes: ['鉄剤'], days: { 'ワクチン': 21, '鉄剤': 3 } },
   sowCards: { '900': { info: { sowNo: '900', earTag: '' }, currentPen: '1', timeline: [
@@ -58,6 +60,43 @@ async function state(page) {
     queue: OfflineSync.loadQueue()
   }));
 }
+
+test('二つの画面が同じ元データから哺乳死亡を保存しても合計頭数と履歴が揃い再起動で増殖しない', async ({ browser }) => {
+  const { context, pages: [a, b] } = await openOffline(browser, 2);
+  try {
+    for (const page of [a, b]) {
+      await page.evaluate(() => Nursing.openDeathModal('900'));
+      await page.locator('#nd-date').fill('2026-10-09');
+      await page.locator('#nd-count').fill('1');
+      // Hold the read side of each mutation at the same baseline, simulating
+      // two tabs that have both read before either snapshot write completes.
+      await page.evaluate(() => {
+        const original = App.prepareLocalMutation;
+        const before = original();
+        App.prepareLocalMutation = function() { App.prepareLocalMutation = original; return before; };
+      });
+    }
+    await a.locator('#nursing-death-modal .submit-btn').click();
+    await expect(a.locator('#nursing-death-modal')).toBeHidden();
+    await b.locator('#nursing-death-modal .submit-btn').click();
+    await expect(b.locator('#nursing-death-modal')).toBeHidden();
+    let ids;
+    for (let pass = 0; pass < 2; pass++) {
+      await a.reload({ waitUntil: 'domcontentloaded' });
+      const result = await a.evaluate(async () => ({
+        nursing: Nursing.list, accidents: Farrowing.accidentList,
+        queue: OfflineSync.loadQueue(), background: await PwaSyncStore.getOperations()
+      }));
+      expect(result.nursing.find(row => row.sowNo === '900')).toMatchObject({ deaths: 2, currentCount: 10 });
+      expect(result.nursing.find(row => row.sowNo === '900').events).toHaveLength(2);
+      expect(result.nursing.find(row => row.sowNo === '901')).toMatchObject({ deaths: 0, currentCount: 12 });
+      expect(result.accidents).toHaveLength(2);
+      expect(result.queue).toHaveLength(2); expect(result.background).toHaveLength(2);
+      if (!ids) ids = result.queue.map(op => op.id);
+      else expect(result.queue.map(op => op.id)).toEqual(ids);
+    }
+  } finally { await context.close(); }
+});
 
 test('古い別画面のpagehideが最新BT・移動スナップショットを巻き戻さない', async ({ browser }) => {
   const { context, pages: [a, b] } = await openOffline(browser, 2);

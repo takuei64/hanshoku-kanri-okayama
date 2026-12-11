@@ -161,7 +161,7 @@ function getBreedingStatus(sowNo, authToken) {
 
 function getStatusPriorityForDisplay_(status) {
   if (String(status || '').indexOf('廃用') >= 0) return 100;
-  if (status === '空胎') return 40;
+  if (status === '空胎' || status === '流産') return 40;
   if (status === '妊娠鑑定済') return 30;
   if (status === '測定終了') return 20;
   if (status === '通常') return 10;

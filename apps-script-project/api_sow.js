@@ -13,7 +13,25 @@
  */
 function getSowCard(sowNo, authToken) {
   requireAuth_(authToken);
-  return buildSowCardFromData_(sowNo, readSowCardData_(getSpreadsheet()));
+  try {
+    if (typeof getSowCardFromIndex_ === 'function') {
+      var indexed = getSowCardFromIndex_(sowNo);
+      if (indexed && !indexed.error) return indexed;
+    }
+  } catch (indexError) { /* The original sheet data remains the fallback. */ }
+  return getSowCardDirect_(getSpreadsheet(), sowNo);
+}
+
+function getSowCardDirect_(ss, sowNo) {
+  return buildSowCardFromData_(sowNo, readSowCardData_(ss));
+}
+
+function sowMasterColumns_(header) {
+  var patterns = [/母豚番号|母豚No/, /耳刻|耳標/, /生年月日/, /導入産次|導入時産歴/];
+  return patterns.map(function(pattern, fallback) {
+    for (var i = 0; i < header.length; i++) if (pattern.test(String(header[i] || ''))) return i;
+    return fallback;
+  });
 }
 
 function readSowCardData_(ss) {
@@ -128,6 +146,7 @@ function buildSowCardFromData_(sowNo, cardData) {
 
   // 種付履歴（＋母豚記録にない場合の基本情報構築）
   var matingData = cardData['種付'] || [];
+  var makerColumn = typeof findHeaderColumn_ === 'function' ? findHeaderColumn_(matingData[0] || [], '精液メーカー') : 0;
   var firstMatingDate = null;
   for (var i = 1; i < matingData.length; i++) {
     if (matingData[i][0] != sowNo) continue;
@@ -138,6 +157,7 @@ function buildSowCardFromData_(sowNo, cardData) {
     var details = [];
     if (matingData[i][2]) details.push('再発情:' + matingData[i][2]);
     if (matingData[i][3]) details.push('流産:' + matingData[i][3]);
+    if (makerColumn && matingData[i][makerColumn - 1]) details.push('メーカー:' + String(matingData[i][makerColumn - 1]).trim());
     timeline.push({ date: toDateString(mateDate), event: '種付', detail: details.join(' / ') });
   }
 
@@ -154,12 +174,19 @@ function buildSowCardFromData_(sowNo, cardData) {
   }
 
   // 分娩履歴
-  var farrowData = cardData['分娩'] || [];
+  var rawFarrowData = cardData['分娩'] || [];
+  var farrowingColumns = typeof namedColumns_ === 'function' ? namedColumns_(rawFarrowData[0] || [], FARROWING_FIELDS) : null;
+  var farrowData = farrowingColumns ? [rawFarrowData[0]].concat(rawFarrowData.slice(1).map(function(row) { return canonicalFarrowingRow_(row, farrowingColumns); })) : rawFarrowData;
   for (var i = 1; i < farrowData.length; i++) {
     if (farrowData[i][0] != sowNo) continue;
     var total = farrowData[i][2] || 0;
     var still = farrowData[i][3] || 0;
-    timeline.push({ date: toDateString(farrowData[i][1]), event: '分娩', detail: '総産子:' + total + ' 死産:' + still, _total: total, _still: still });
+    var detail = '総産子:' + total + ' 死産:' + still;
+    if (farrowData[i][4] || farrowData[i][5]) detail += ' 白:' + (farrowData[i][4] || 0) + ' 黒:' + (farrowData[i][5] || 0);
+    if (farrowData[i][6]) detail += ' サイズ:' + farrowData[i][6];
+    if (farrowData[i][7]) detail += ' ばらつき:' + farrowData[i][7];
+    if (farrowData[i][8]) detail += ' ' + farrowData[i][8];
+    timeline.push({ date: toDateString(farrowData[i][1]), event: '分娩', detail: detail, _total: total, _still: still });
   }
 
   // 離乳履歴

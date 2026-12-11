@@ -44,6 +44,7 @@ function getPenTaskConfig_(ss) {
 function ensurePenTaskSheet_(ss) {
   var sheet = ss.getSheetByName('ペン作業');
   if (sheet) return sheet;
+  markQueuedMutation_();
   sheet = ss.insertSheet('ペン作業');
   sheet.getRange(1, 1, 1, 3).setValues([['日付', 'ペンNo', '作業種別']]);
   sheet.getRange(1, 1, 1, 3).setFontWeight('bold').setBackground('#9b59b6').setFontColor('#ffffff');
@@ -58,8 +59,8 @@ function ensurePenTaskSheet_(ss) {
  * 「ペンNo→{作業種別→最終実施日(yyyy-MM-dd)}」のマップを構築
  */
 function getPenTaskMap_(ss) {
-  var sheet = ensurePenTaskSheet_(ss);
-  if (sheet.getLastRow() <= 1) return {};
+  var sheet = ss.getSheetByName('ペン作業');
+  if (!sheet || sheet.getLastRow() <= 1) return {};
   var data = sheet.getDataRange().getValues();
   var map = {};
   for (var i = 1; i < data.length; i++) {

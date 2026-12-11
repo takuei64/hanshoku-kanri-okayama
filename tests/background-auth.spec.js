@@ -52,7 +52,7 @@ test('BT入力の完了表示は端末DBへの保存と送信予約の両方を�
 test('全画面を閉じた後、期限切れ認証をSWが自動更新して同じIDのBTを送信する', async () => {
   // Chromium disables Background Sync in incognito contexts. Use a disposable normal profile.
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'kibi-background-sync-'));
-  const context = await chromium.launchPersistentContext(profile, { headless: true, channel: 'chromium',
+  const context = await chromium.launchPersistentContext(profile, { headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'chromium',
     ignoreDefaultArgs: ['--disable-background-networking'] });
   try {
     await context.grantPermissions(['background-sync'], { origin: new URL(appUrl).origin });

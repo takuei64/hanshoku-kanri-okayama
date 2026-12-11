@@ -46,6 +46,14 @@
       </div>
     </div>
 
+    <!-- 今日の種付リスト（種付チェックで追加） -->
+    <div class="card" id="plan-section">
+      <div class="section-toggle" onclick="MatingPlan.togglePanel()">
+        <span id="plan-toggle-label">＋ 今日の種付リスト（0頭）</span>
+      </div>
+      <div id="plan-body" style="display:none"></div>
+    </div>
+
     <!-- 朝チェック一覧 -->
     <div id="breeding-list"></div>
   </div>
@@ -57,9 +65,31 @@
     <div id="pregcheck-list"></div>
   </div>
 
-  <!-- 画面5: 分娩舎移動 -->
+  <!-- 画面5: 分娩舎移動・哺乳群編成・離乳 -->
   <div id="page-farrowing" class="page">
+    <div class="subtab-bar">
+      <button id="farrow-subtab-schedule" class="active" onclick="Nursing.switchSubTab('schedule')">分娩予定</button>
+      <button id="farrow-subtab-nursing" onclick="Nursing.switchSubTab('nursing')">哺乳・離乳<span id="farrow-subtab-nursing-count"></span></button>
+    </div>
+
+    <div id="farrowing-schedule-view">
     <div id="farrowing-list"></div>
+
+    <div class="card" id="lot-section" style="margin-top:8px">
+      <div class="section-toggle" onclick="Farrowing.toggleLotPanel()">
+        <span id="lot-toggle-label">＋ 種付月別一覧</span>
+      </div>
+      <div id="lot-panel" style="display:none">
+        <div class="form-row" style="margin-top:8px">
+          <div class="form-group" style="flex:1">
+            <label>ロット</label>
+            <select id="lot-select" onchange="Farrowing.renderLotDetail()"></select>
+          </div>
+        </div>
+        <div id="lot-summary" class="lot-summary"></div>
+        <div id="lot-detail"></div>
+      </div>
+    </div>
 
     <!-- ほ育事故記録フォーム（折りたたみ） -->
     <div class="card" id="accident-section" style="margin-top:8px">
@@ -81,12 +111,34 @@
           <label>頭数</label>
           <input type="number" id="accident-count" inputmode="numeric" placeholder="事故頭数">
         </div>
+        <div class="form-group">
+          <label>原因</label>
+          <select id="accident-cause">
+            <option value="">未選択</option>
+            <option value="虚弱">虚弱</option>
+            <option value="圧死">圧死</option>
+            <option value="その他">その他</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>メモ</label>
+          <input type="text" id="accident-memo" placeholder="任意">
+        </div>
         <button class="submit-btn" id="accident-submit" onclick="Farrowing.submitAccident()">事故を記録</button>
       </div>
     </div>
 
     <!-- ほ育事故履歴 -->
     <div id="accident-list"></div>
+    </div><!-- /#farrowing-schedule-view -->
+
+    <!-- 哺乳・群編成・21日齢離乳ビュー -->
+    <div id="farrowing-nursing-view" style="display:none">
+      <div class="search-bar" style="margin-bottom:8px">
+        <input type="text" id="nursing-search" placeholder="母豚No・ペン検索" oninput="Nursing.render()">
+      </div>
+      <div id="nursing-list"></div>
+    </div>
   </div>
 
   <!-- 画面6: 離乳登録 -->
@@ -116,19 +168,47 @@
     <div class="modal-content" style="position:relative">
       <button class="modal-close" onclick="App.hideModal('farrow-record-modal')">&times;</button>
       <div class="modal-title">分娩記録 <span id="farrow-record-sow-label"></span></div>
+      <div class="maker-info" id="farrow-record-maker" hidden></div>
       <div class="form-group">
         <label>分娩日</label>
         <input type="date" id="farrow-record-date">
       </div>
+      <div class="form-group">
+        <label>総産子数</label>
+        <input type="number" id="farrow-record-total" inputmode="numeric" placeholder="0">
+      </div>
       <div class="form-row">
         <div class="form-group" style="flex:1">
-          <label>総産子数</label>
-          <input type="number" id="farrow-record-total" inputmode="numeric" placeholder="0">
+          <label>死産・白子</label>
+          <input type="number" id="farrow-record-still-white" inputmode="numeric" placeholder="0">
         </div>
         <div class="form-group" style="flex:1">
-          <label>死産数</label>
-          <input type="number" id="farrow-record-still" inputmode="numeric" placeholder="0">
+          <label>死産・黒子</label>
+          <input type="number" id="farrow-record-still-black" inputmode="numeric" placeholder="0">
         </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group" style="flex:1">
+          <label>サイズ感（全体）</label>
+          <select id="farrow-record-size">
+            <option value="">未記入</option>
+            <option value="小">小</option>
+            <option value="中">中</option>
+            <option value="大">大</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1">
+          <label>ばらつき</label>
+          <select id="farrow-record-variation">
+            <option value="">未記入</option>
+            <option value="小">小</option>
+            <option value="大">大</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>メモ</label>
+        <input type="text" id="farrow-record-memo" placeholder="任意">
       </div>
       <button class="submit-btn" onclick="Farrowing.confirmRecord()">分娩を記録</button>
     </div>
@@ -165,7 +245,10 @@
       <div style="display:flex;flex-direction:column;gap:10px">
         <button class="submit-btn" style="background:#5f6368" onclick="SowLocation.actionCard()">個体情報</button>
         <button class="submit-btn" style="background:#d93025" onclick="SowLocation.actionMating()">種付登録</button>
+        <button class="submit-btn" style="background:var(--danger)" onclick="SowLocation.actionAbortion()">流産</button>
         <button class="submit-btn" style="background:var(--success)" onclick="SowLocation.actionFarrowing()">分娩登録</button>
+        <button class="submit-btn" style="background:#1a73e8" onclick="SowLocation.actionNursingGroup()">哺乳・群編成</button>
+        <button class="submit-btn" style="background:#0d904f" onclick="SowLocation.actionWeaning()">離乳登録（21日齢）</button>
         <button class="submit-btn" style="background:#9b59b6" onclick="SowLocation.actionPenTask()">ペン作業記録</button>
         <button class="submit-btn" style="background:var(--danger)" onclick="SowLocation.actionDeath()">死亡登録</button>
         <button class="submit-btn" style="background:#7f1d1d" onclick="SowLocation.actionRetire()">廃用</button>
@@ -186,6 +269,19 @@
       <div class="form-group">
         <label>死亡頭数</label>
         <input type="number" id="death-count" inputmode="numeric" placeholder="頭数">
+      </div>
+      <div class="form-group">
+        <label>原因</label>
+        <select id="death-cause">
+          <option value="">未選択→その他</option>
+          <option value="虚弱">虚弱</option>
+          <option value="圧死">圧死</option>
+          <option value="その他">その他</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>メモ</label>
+        <input type="text" id="death-memo" placeholder="任意">
       </div>
       <button class="submit-btn" style="background:var(--danger)" id="death-submit" onclick="SowLocation.submitDeath()">登録する</button>
     </div>
@@ -210,16 +306,17 @@
     </div>
   </div>
 
-  <!-- 画面7: 母豚現在地一覧 -->
+  <!-- 画面6: 母豚現在地一覧 -->
   <div id="page-location" class="page">
-    <div class="search-bar">
-      <input type="text" id="location-search" placeholder="母豚No検索" oninput="SowLocation.filter()">
+    <div class="search-bar" style="display:flex;gap:6px">
+      <input type="text" id="location-search" placeholder="母豚No検索" oninput="SowLocation.filter()" style="flex:1">
+      <button class="btn-register-sm" onclick="Nursing.openSowMasterModal()">＋母豚登録</button>
     </div>
     <div id="location-count" style="font-size:12px;color:var(--text-sub);padding:4px 8px"></div>
     <div id="location-list"></div>
   </div>
 
-  <!-- 画面8: ペン作業（子豚向けワクチン・処置） -->
+  <!-- 画面7: ペン作業（子豚向けワクチン・処置） -->
   <div id="page-pentask" class="page">
     <div id="pentask-list"></div>
   </div>
@@ -238,7 +335,7 @@
     </div>
   </div>
 
-  <!-- 画面9: 母豚個体カード -->
+  <!-- 画面8: 母豚個体カード -->
   <div id="page-sowcard" class="page">
     <div class="search-bar">
       <input type="number" id="card-search-input" inputmode="numeric" placeholder="母豚番号">
@@ -285,12 +382,18 @@
 
 <!-- 種付登録モーダル（現在地・個体タブ用） -->
 <div class="modal-overlay" id="mating-modal">
-  <div class="modal-content" style="position:relative">
+  <div class="modal-content modal-tall" style="position:relative">
     <button class="modal-close" onclick="App.hideModal('mating-modal')">&times;</button>
     <div class="modal-title">種付登録 <span id="mating-sow-label"></span></div>
     <div class="form-group">
-      <label>日付</label>
+      <label>種付日</label>
       <input type="date" id="mating-date">
+    </div>
+    <div class="semen-block" id="mating-semen-block">
+      <div class="semen-help maker-help-row">精液メーカー <button type="button" class="maker-manage-btn" onclick="SemenMaker.openManager()">管理</button></div>
+      <div id="mating-maker-chips" class="maker-chips"></div>
+      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜14日前）</div>
+      <div id="mating-semen-chips" class="semen-chips"></div>
     </div>
     <button class="submit-btn" onclick="Mating.submit()">記録する</button>
   </div>
@@ -298,15 +401,173 @@
 
 <!-- 種付・ステータス変更モーダル -->
 <div class="modal-overlay" id="status-modal">
-  <div class="modal-content" style="position:relative">
+  <div class="modal-content modal-tall" style="position:relative">
     <button class="modal-close" onclick="App.hideModal('status-modal')">&times;</button>
     <div class="modal-title" id="status-modal-title"></div>
     <div class="form-group">
       <label>日付</label>
       <input type="date" id="status-date">
     </div>
+    <div class="semen-block" id="status-semen-block" hidden>
+      <div class="semen-help maker-help-row">精液メーカー <button type="button" class="maker-manage-btn" onclick="SemenMaker.openManager()">管理</button></div>
+      <div id="status-maker-chips" class="maker-chips"></div>
+      <div class="semen-help">精液の採取日（種付日が0日齢。当日〜14日前）</div>
+      <div id="status-semen-chips" class="semen-chips"></div>
+    </div>
     <p id="status-modal-desc" style="font-size:13px;color:var(--text-sub);margin-bottom:16px;text-align:center"></p>
     <button class="submit-btn" id="status-modal-submit" onclick="Breeding.confirmStatus()">記録する</button>
+  </div>
+</div>
+
+<!-- 群編成モーダル -->
+<div class="modal-overlay" id="nursing-group-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" onclick="App.hideModal('nursing-group-modal')">&times;</button>
+    <div class="modal-title">群編成 <span id="ng-sow-label"></span></div>
+    <div class="modal-note">初期3〜4日の出し入れが落ち着くまで何度でも修正できます（最新が反映されます）。</div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>記録日</label>
+        <input type="date" id="ng-date">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>保育開始頭数</label>
+        <input type="number" id="ng-count" inputmode="numeric" placeholder="例: 12">
+      </div>
+    </div>
+    <div class="form-group">
+      <label>子豚サイズ区分</label>
+      <div class="choice-chips" id="ng-size-chips">
+        <button type="button" data-val="大" onclick="Nursing.selectSize('大')">大</button>
+        <button type="button" data-val="中" onclick="Nursing.selectSize('中')">中</button>
+        <button type="button" data-val="小" onclick="Nursing.selectSize('小')">小</button>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>メモ</label>
+      <input type="text" id="ng-memo" placeholder="任意">
+    </div>
+    <button class="submit-btn" onclick="Nursing.submitGroup()">群編成を記録</button>
+  </div>
+</div>
+
+<!-- 里子（入/出）モーダル -->
+<div class="modal-overlay" id="nursing-foster-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" onclick="App.hideModal('nursing-foster-modal')">&times;</button>
+    <div class="modal-title">里子記録 <span id="nf-sow-label"></span></div>
+    <div class="form-group">
+      <label>区分</label>
+      <div class="choice-chips" id="nf-type-chips">
+        <button type="button" data-val="里子入" onclick="Nursing.selectFosterType('里子入')">＋ 里子入</button>
+        <button type="button" data-val="里子出" onclick="Nursing.selectFosterType('里子出')">－ 里子出</button>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>日付</label>
+        <input type="date" id="nf-date">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>頭数</label>
+        <input type="number" id="nf-count" inputmode="numeric" placeholder="例: 2">
+      </div>
+    </div>
+    <div class="form-group">
+      <label>メモ（移動元/先など）</label>
+      <input type="text" id="nf-memo" placeholder="任意">
+    </div>
+    <button class="submit-btn" style="background:#7b1fa2" onclick="Nursing.submitFoster()">里子を記録</button>
+  </div>
+</div>
+
+<!-- 哺乳中死亡モーダル -->
+<div class="modal-overlay" id="nursing-death-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" onclick="App.hideModal('nursing-death-modal')">&times;</button>
+    <div class="modal-title">哺乳中死亡 <span id="nd-sow-label"></span></div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>日付</label>
+        <input type="date" id="nd-date">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>死亡頭数</label>
+        <input type="number" id="nd-count" inputmode="numeric" placeholder="1">
+      </div>
+    </div>
+    <div class="form-group">
+      <label>原因</label>
+      <select id="nd-cause">
+        <option value="圧死">圧死</option>
+        <option value="虚弱">虚弱</option>
+        <option value="下痢">下痢</option>
+        <option value="その他">その他</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>メモ</label>
+      <input type="text" id="nd-memo" placeholder="任意">
+    </div>
+    <button class="submit-btn" style="background:var(--danger)" onclick="Nursing.submitDeath()">死亡を記録</button>
+  </div>
+</div>
+
+<!-- 21日齢離乳記録モーダル（母豚ステータス非連動） -->
+<div class="modal-overlay" id="nursing-weaning-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" onclick="App.hideModal('nursing-weaning-modal')">&times;</button>
+    <div class="modal-title">離乳記録 <span id="wean-sow-label"></span></div>
+    <div class="modal-note" id="wean-hint">離乳シートに独立して記録します（母豚ステータス・ペンには影響しません）。</div>
+    <div class="form-group">
+      <label>離乳日</label>
+      <input type="date" id="wean-date">
+    </div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>離乳頭数</label>
+        <input type="number" id="wean-count" inputmode="numeric" placeholder="頭数">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>ほ育中死亡頭数</label>
+        <input type="number" id="wean-deaths" inputmode="numeric" placeholder="0">
+      </div>
+    </div>
+    <div class="form-group">
+      <label>メモ</label>
+      <input type="text" id="wean-memo" placeholder="任意">
+    </div>
+    <button class="submit-btn" style="background:var(--success)" onclick="Nursing.submitWeaning()">離乳を記録</button>
+  </div>
+</div>
+
+<!-- 母豚登録・生年月日マスターモーダル -->
+<div class="modal-overlay" id="sow-master-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" onclick="App.hideModal('sow-master-modal')">&times;</button>
+    <div class="modal-title" id="sm-title">母豚登録・生年月日マスター</div>
+    <div class="modal-note">母豚番号をキーに「母豚記録」シートへ登録・更新します。</div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>母豚番号</label>
+        <input type="number" id="sm-sow-no" inputmode="numeric" placeholder="例: 512">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>生年月日</label>
+        <input type="date" id="sm-birth-date">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group" style="flex:1">
+        <label>耳刻No（任意）</label>
+        <input type="text" id="sm-ear-tag" placeholder="任意">
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>導入産次（任意）</label>
+        <input type="number" id="sm-parity" inputmode="numeric" placeholder="0">
+      </div>
+    </div>
+    <button class="submit-btn" onclick="Nursing.submitSowMaster()">マスターに保存</button>
   </div>
 </div>
 
@@ -353,14 +614,17 @@ var __authToken = <?!= authToken ?>;
 <?!= include('js_snapshot') ?>
 <?!= include('js_offline') ?>
 <?!= include('js_app') ?>
+<?!= include('js_semenmaker') ?>
 <?!= include('js_breeding') ?>
 <?!= include('js_postmating') ?>
 <?!= include('js_reheatcheck') ?>
 <?!= include('js_pregcheck') ?>
 <?!= include('js_farrowing') ?>
+<?!= include('js_nursing') ?>
 <?!= include('js_weaning') ?>
 <?!= include('js_sow') ?>
 <?!= include('js_pentask') ?>
+
 
 </body>
 </html>

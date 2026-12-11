@@ -68,11 +68,11 @@ test('初期同期後は圏外再起動とBT削除キュー保持ができる', 
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cacheResult = await page.evaluate(async () => {
     const names = await caches.keys();
-    const cache = await caches.open('breeding-okayama-pwa-v7-background-auth');
+    const cache = await caches.open('breeding-okayama-pwa-v8-kibi-v165');
     const keys = await cache.keys();
     return { names, urls: keys.map(item => new URL(item.url).pathname) };
   });
-  expect(cacheResult.names).toContain('breeding-okayama-pwa-v7-background-auth');
+  expect(cacheResult.names).toContain('breeding-okayama-pwa-v8-kibi-v165');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/index.html');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/pwa-runtime.js');
   expect(cacheResult.urls).toContain('/hanshoku-kanri-okayama/icon-512.png');
@@ -313,11 +313,12 @@ test('現在地は母豚Noだけを完全一致検索し、分娩登録前に対
   await page.getByRole('button', { name: '分娩登録' }).click();
   await page.locator('#farrow-record-date').fill('2026-08-25');
   await page.locator('#farrow-record-total').fill('12');
-  await page.locator('#farrow-record-still').fill('1');
+  await page.locator('#farrow-record-still-white').fill('1');
+  await page.locator('#farrow-record-still-black').fill('0');
   page.once('dialog', async dialog => {
     expect(dialog.message()).toContain('No.27 の分娩を登録しますか？');
     expect(dialog.message()).toContain('総産子数: 12');
-    expect(dialog.message()).toContain('死産数: 1');
+    expect(dialog.message()).toContain('死産数: 白 1・黒 0');
     await dialog.accept();
   });
   await page.getByRole('button', { name: '分娩を記録' }).click();
@@ -327,7 +328,7 @@ test('現在地は母豚Noだけを完全一致検索し、分娩登録前に対
   }, namespace);
   expect(queued).toHaveLength(1);
   expect(queued[0].type).toBe('recordFarrowing');
-  expect(queued[0].args).toEqual(['27', '2026-08-25', 12, 1]);
+  expect(queued[0].args).toEqual(['27', '2026-08-25', 12, 1, 0, '', '', '']);
   await context.close();
 });
 

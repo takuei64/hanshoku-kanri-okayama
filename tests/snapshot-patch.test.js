@@ -95,3 +95,70 @@ test('patches are JSON serializable, do not mutate inputs, and preserve falsy fi
   assert.deepEqual(plain(result), after);
   assert.equal(JSON.stringify(base), baseline);
 });
+
+function nursingSnapshot() {
+  return { nursingList: [
+    { sowNo: 'A', farrowDate: '2026-12-01', liveBorn: 11, groupCount: 10, fosterIn: 1, fosterOut: 0, deaths: 2, currentCount: 9, events: [], weaning: null },
+    { sowNo: 'B', farrowDate: '2026-12-02', liveBorn: 12, groupCount: null, fosterIn: 0, fosterOut: 0, deaths: 0, currentCount: 12, events: [], weaning: null }
+  ], accidentList: [] };
+}
+function addNursingDeath(state, index, count) {
+  const item = state.nursingList[index];
+  item.deaths += count; item.currentCount -= count;
+  item.events.unshift({ date: '2026-12-11', kind: '死亡', count, cause: '圧死', memo: '' });
+  state.accidentList.push({ sowNo: item.sowNo, date: '2026-12-11', count });
+}
+
+test('concurrent identical nursing deaths retain both counts/events after JSON reload and repeated operation replay', () => {
+  const base = nursingSnapshot(), after = copy(base);
+  addNursingDeath(after, 0, 1);
+  const patch = plain(patcher.diff(base, after));
+  let result = plain(patcher.apply(base, patch, 'death-A1'));
+  result = plain(patcher.apply(result, patch, 'death-A2'));
+  assert.equal(result.nursingList[0].deaths, 4); assert.equal(result.nursingList[0].currentCount, 7);
+  assert.equal(result.nursingList[0].events.length, 2); assert.equal(result.accidentList.length, 2);
+  assert.deepEqual(result.nursingList[1], base.nursingList[1]);
+  const reloaded = plain(result);
+  result = plain(patcher.apply(patcher.apply(reloaded, patch, 'death-A1'), patch, 'death-A2'));
+  assert.deepEqual(result, reloaded);
+});
+
+test('concurrent group change, foster additions and deaths derive nursing headcount from merged totals in either order', () => {
+  const base = nursingSnapshot(), group = copy(base), deaths = copy(base), foster = copy(base);
+  group.nursingList[0].groupCount = 8; group.nursingList[0].currentCount = 7;
+  addNursingDeath(deaths, 0, 2);
+  foster.nursingList[0].fosterIn += 3; foster.nursingList[0].currentCount += 3;
+  foster.nursingList[0].events.push({ date: '2026-12-11', kind: '里子入', count: 3 });
+  const patches = [group, deaths, foster].map(after => plain(patcher.diff(base, after)));
+  for (const order of [[0, 1, 2], [2, 1, 0]]) {
+    let result = copy(base);
+    order.forEach(i => { result = plain(patcher.apply(result, patches[i], 'input-' + i)); });
+    const item = result.nursingList[0];
+    assert.equal(item.groupCount, 8); assert.equal(item.fosterIn, 4); assert.equal(item.deaths, 4); assert.equal(item.currentCount, 8);
+    assert.equal(item.events.length, 2);
+  }
+});
+
+test('stale nursing input cannot change a new farrowing cycle, while another sow and accident history remain intact', () => {
+  const base = nursingSnapshot(), staleA = copy(base), inputB = copy(base), nextCycle = copy(base);
+  addNursingDeath(staleA, 0, 1); addNursingDeath(inputB, 1, 2);
+  nextCycle.nursingList[0] = { sowNo: 'A', farrowDate: '2026-12-10', liveBorn: 14, groupCount: null, fosterIn: 0, fosterOut: 0, deaths: 0, currentCount: 14, events: [], weaning: null };
+  let result = patcher.apply(base, patcher.diff(base, nextCycle), 'new-cycle');
+  result = patcher.apply(result, patcher.diff(base, staleA), 'old-cycle-death');
+  result = plain(patcher.apply(result, patcher.diff(base, inputB), 'sow-B-death'));
+  assert.deepEqual(result.nursingList[0], nextCycle.nursingList[0]);
+  assert.equal(result.nursingList[1].deaths, 2); assert.equal(result.nursingList[1].currentCount, 10);
+  assert.equal(result.accidentList.length, 2);
+});
+
+test('nursing weaning totals are replacements, while accumulated deaths continue to use additions', () => {
+  const base = nursingSnapshot(), death = copy(base), weaning = copy(base);
+  base.nursingList[0].weaning = { date: '2026-12-10', weaned: 8, deaths: 2, memo: '' };
+  death.nursingList[0].weaning = copy(base.nursingList[0].weaning);
+  weaning.nursingList[0].weaning = { date: '2026-12-11', weaned: 7, deaths: 3, memo: 'corrected' };
+  addNursingDeath(death, 0, 1);
+  const result = plain(patcher.apply(patcher.apply(base, patcher.diff(base, death), 'death'), patcher.diff(base, weaning), 'weaning-edit'));
+  assert.equal(result.nursingList[0].deaths, 3);
+  assert.deepEqual(result.nursingList[0].weaning, weaning.nursingList[0].weaning);
+  assert.equal(result.nursingList[0].currentCount, 8);
+});

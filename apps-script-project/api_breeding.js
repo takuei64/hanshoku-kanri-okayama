@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'init_v24_offline_metadata';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_master_protection';
 var CACHE_KEY_MATING = 'matingMap_v4';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -103,7 +103,9 @@ function refreshAllData(authToken) {
     c.remove(CACHE_KEY_INITIAL);
     c.remove(CACHE_KEY_MATING);
   } catch(e) {}
-  return getInitialData_();
+  if (typeof invalidateSowHistory_ === 'function') invalidateSowHistory_();
+  if (typeof invalidateMatingPlanCache_ === 'function') invalidateMatingPlanCache_();
+  return attachMatingPlan_(getInitialData_());
 }
 
 // ============================================================
@@ -119,19 +121,19 @@ function getInitialDataCached_() {
   var cache = getCache_();
   var cached = cache.get(CACHE_KEY_INITIAL);
   if (cached) {
-    try { return JSON.parse(cached); } catch(e) {}
+    try { return attachMatingPlan_(JSON.parse(cached)); } catch(e) {}
   }
   var data = getInitialData_();
   try {
     var json = JSON.stringify(data);
     if (json.length < CACHE_MAX_CHARS) cache.put(CACHE_KEY_INITIAL, json, CACHE_TTL_INITIAL);
   } catch(e) {}
-  return data;
+  return attachMatingPlan_(data);
 }
 
 function getInitialData(authToken) {
   requireAuth_(authToken);
-  return getInitialData_();
+  return attachMatingPlan_(getInitialData_());
 }
 
 function getInitialData_() {
@@ -149,6 +151,9 @@ function getInitialData_() {
   var reheatCheckList = buildReheatCheckListFromCurrent_(currentRows);
   var pregnancyCheckList = buildPregnancyCheckListFromCurrent_(currentRows);
   var accidentList = getRecentAccidents_(ss);
+  var nursingList = buildNursingList_(ss, currentRows);
+  var semenMakers = readSemenMakers_(ss, false);
+  attachSemenMakers_(ss, farrowingList, semenMakers);
   var penTaskList = buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap);
   var penMaster = getSheetData(ss, 'ペンマスタ');
   var penList = [];
@@ -160,7 +165,7 @@ function getInitialData_() {
   var penTaskConfig = { farrowingTypes: config.farrowingTypes, breedingTypes: config.breedingTypes, days: config.days };
   var sowCards = buildOfflineSowCards_(ss, currentRows);
   attachReproductiveHistory_(ss, [morningList, postMatingList, reheatCheckList, pregnancyCheckList]);
-  return { morningList: morningList, locationList: locationList, farrowingList: farrowingList, postMatingList: postMatingList, reheatCheckList: reheatCheckList, pregnancyCheckList: pregnancyCheckList, accidentList: accidentList, penTaskList: penTaskList, penList: penList, penTaskConfig: penTaskConfig, sowCards: sowCards };
+  return { morningList: morningList, locationList: locationList, farrowingList: farrowingList, postMatingList: postMatingList, reheatCheckList: reheatCheckList, pregnancyCheckList: pregnancyCheckList, accidentList: accidentList, nursingList: nursingList, semenMakers: semenMakers, penTaskList: penTaskList, penList: penList, penTaskConfig: penTaskConfig, sowCards: sowCards, sowMasterReadOnly: isSowMasterReadOnly_(ss) };
 }
 
 // ============================================================
@@ -169,16 +174,24 @@ function getInitialData_() {
 
 function ensureCurrentStatusSheet_(ss) {
   var sheet = ss.getSheetByName(CURRENT_STATUS_SHEET);
+  var initialize = !sheet || sheet.getLastRow() <= 1;
   if (!sheet) {
+    markQueuedMutation_();
     sheet = ss.insertSheet(CURRENT_STATUS_SHEET);
   }
-  var headerRange = sheet.getRange(1, 1, 1, CURRENT_STATUS_HEADERS.length);
-  var existing = headerRange.getValues()[0];
+  var existing = sheet.getRange(1, 1, 1, CURRENT_STATUS_HEADERS.length).getValues()[0];
   if (existing.join('\t') !== CURRENT_STATUS_HEADERS.join('\t')) {
-    headerRange.setValues([CURRENT_STATUS_HEADERS]);
-    sheet.getRange(1, 1, 1, CURRENT_STATUS_HEADERS.length)
-      .setFontWeight('bold').setBackground('#1f5ca8').setFontColor('#ffffff');
+    if (sheet.getLastRow() > 1) throw new Error('現在状況シートの見出しを確認してください');
+    markQueuedMutation_();
+    sheet.getRange(1, 1, 1, CURRENT_STATUS_HEADERS.length).setValues([CURRENT_STATUS_HEADERS]);
     sheet.setFrozenRows(1);
+  }
+  if (initialize) {
+    var rows = deriveCurrentStatusRows_(ss);
+    if (rows.length) {
+      markQueuedMutation_();
+      sheet.getRange(2, 1, rows.length, CURRENT_STATUS_HEADERS.length).setValues(rows.map(function(row) { return currentRowToValues_(row)[0]; }));
+    }
   }
   return sheet;
 }
@@ -211,8 +224,10 @@ function parseBtHistory_(value) {
 }
 
 function getCurrentStatusRows_(ss) {
-  var sheet = ensureCurrentStatusSheet_(ss);
-  if (sheet.getLastRow() <= 1) return [];
+  var sheet = ss.getSheetByName(CURRENT_STATUS_SHEET);
+  // Existing source histories remain authoritative even before an index exists.
+  // Reading the app must not create a blank index and hide all existing sows.
+  if (!sheet || sheet.getLastRow() <= 1) return deriveCurrentStatusRows_(ss);
   var data = sheet.getRange(1, 1, sheet.getLastRow(), CURRENT_STATUS_HEADERS.length).getValues();
   var header = data[0];
   function col(name, fallback) {
@@ -308,25 +323,27 @@ function buildMorningListFromCurrent_(rows) {
   var result = [];
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
-    if (!isStallRow_(r)) continue;
-
     var movedAfterFarrow = hasFarrowAfterMating_(r) && r.latestMoveDate >= r.latestFarrowingDate;
     var movementOnly = !r.latestMatingDate && !r.latestFarrowingDate;
-    var emptyAfterMating = r.matingStatus === '空胎' && doneAfter_(r.emptyDate, r.latestMatingDate);
+    var emptyAfterMating = (r.matingStatus === '空胎' || r.matingStatus === '流産') && doneAfter_(r.emptyDate, r.latestMatingDate);
+    // 空胎・流産は再種付けの対象なので、ストール以外（例: 分娩舎へ移動後の流産）にいても表示する。
+    // 離乳移動・育成は従来どおりストールの母豚だけ。
+    if (!isStallRow_(r) && !emptyAfterMating) continue;
     if (!emptyAfterMating && !r.latestMoveDate) continue;
     var anchorDate = emptyAfterMating ? r.emptyDate : r.latestMoveDate;
-    var breedingDoneAfterAnchor = doneAfter_(r.breedingDoneDate, anchorDate);
-    if (breedingDoneAfterAnchor) {
-      // 育成豚は1回目の発情確認終了から15日後に、次回確認対象として再表示する。
-      if (!movementOnly || daysSince_(r.breedingDoneDate, today) < 15) continue;
-    }
     if (!movedAfterFarrow && !movementOnly && !emptyAfterMating) continue;
+    // 廃用は通常は母豚現在状況から消えているが、念のため朝リストにも出さない。
+    if (isRetiredStatus_(r.matingStatus)) continue;
+    // 測定終了は「一時的に外す」扱い。育成（movementOnly）・経産（離乳移動後 movedAfterFarrow）・
+    // 空胎/流産（emptyAfterMating）のいずれも、測定終了から15日未満は非表示、15日以上で再表示する。
+    // 新しい種付が入れば latestMatingDate が更新され、上の判定で種付後リスト等の通常フローへ戻る。
+    if (doneAfter_(r.breedingDoneDate, anchorDate) && daysSince_(r.breedingDoneDate, today) < 15) continue;
 
     var days = daysSince_(anchorDate, today);
     result.push({
       sowNo: String(r.sowNo),
       penNo: r.penNo,
-      reason: emptyAfterMating ? '空胎 ' + days + '日目' : movedAfterFarrow ? '離乳移動 ' + days + '日目' : '育成/移動 ' + days + '日目',
+      reason: emptyAfterMating ? r.matingStatus + ' ' + days + '日目' : movedAfterFarrow ? '離乳移動 ' + days + '日目' : '育成/移動 ' + days + '日目',
       group: emptyAfterMating ? 0 : movedAfterFarrow ? 1 : 2,
       days: days,
       status: r.matingStatus || '',
@@ -373,6 +390,7 @@ function buildFarrowingListFromCurrent_(rows) {
   var result = [];
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
+    if (r.matingStatus === '流産') continue;
     if (!r.latestMatingDate || hasFarrowAfterMating_(r)) continue;
     var days = daysSince_(r.latestMatingDate, today);
     if (days >= 120) continue;
@@ -398,6 +416,7 @@ function buildPostMatingListFromCurrent_(rows) {
   var result = [];
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
+    if (r.matingStatus === '流産') continue;
     if (!r.latestMatingDate || hasFarrowAfterMating_(r)) continue;
     if (doneAfter_(r.postMatingDoneDate, r.latestMatingDate)) continue;
     var days = daysSince_(r.latestMatingDate, today);
@@ -503,7 +522,7 @@ function shouldReplaceStatus_(current, nextStatus, nextDate) {
 
 function getStatusPriority_(status) {
   if (isRetiredStatus_(status)) return 100;
-  if (status === '空胎') return 40;
+  if (status === '空胎' || status === '流産') return 40;
   if (status === '妊娠鑑定済') return 30;
   if (isReheatCheckDoneStatus_(status)) return 20;
   if (status === '測定終了') return 20;
@@ -1055,6 +1074,7 @@ function upsertCurrentRow_(ss, sowNo, patch) {
 function removeCurrentRow_(ss, sowNo) {
   var sheet = ensureCurrentStatusSheet_(ss);
   var found = findCurrentRow_(sheet, sowNo);
+  markQueuedMutation_();
   if (found.rowIndex) sheet.deleteRow(found.rowIndex);
 }
 
@@ -1081,96 +1101,9 @@ function latestDateForSow_(data, sowCol, dateCol, sowNo) {
 }
 
 function syncCurrentStatusForSow_(ss, sowNo) {
-  var sn = String(sowNo);
-  var breeding = getSheetData(ss, '繁殖管理');
-  var mating = getSheetData(ss, '種付');
-  var farrowing = getSheetData(ss, '分娩');
-  var latestMating = latestDateForSow_(mating, 0, 1, sn);
-  var latestFarrowing = latestDateForSow_(farrowing, 0, 1, sn);
-
-  var latestPen = null;
-  var latestStatus = null;
-  var statusEvents = [];
-  var btHistory = [];
-  for (var i = 1; i < breeding.length; i++) {
-    var row = breeding[i];
-    if (normalizeSowNo(row[1]) !== sn) continue;
-    var d = row[0];
-    if (!(d instanceof Date)) continue;
-    var penNo = normalizePenNo(row[2]);
-    var bt = row[3];
-    var status = row[4] || '';
-    if (penNo && (!latestPen || d >= latestPen.date)) {
-      latestPen = { date: d, penNo: penNo, area: getPenAreaForCurrent_(ss, penNo) };
-    }
-    if (status) {
-      statusEvents.push({ date: d, status: status });
-      if (!latestStatus || shouldReplaceStatus_(latestStatus, status, d)) {
-        latestStatus = { date: d, status: status };
-      }
-    }
-    if (bt !== '' && bt !== null && bt !== undefined) {
-      btHistory.push({ date: toDateString(d), bt: bt });
-    }
-  }
-
-  if (!latestPen || (latestStatus && isRetiredStatus_(latestStatus.status))) {
-    removeCurrentRow_(ss, sn);
-    return;
-  }
-
-  var latestMatingStr = latestMating ? toDateString(latestMating) : '';
-  var latestFarrowingStr = latestFarrowing ? toDateString(latestFarrowing) : '';
-  var activeMating = latestMating && (!latestFarrowing || latestMating >= latestFarrowing);
-  var breedingDone = '';
-  var postMatingDone = '';
-  var reheatDone = '';
-  var pregDone = '';
-  var emptyDate = '';
-  statusEvents.sort(function(a, b) { return a.date - b.date; });
-  for (var j = 0; j < statusEvents.length; j++) {
-    var ev = statusEvents[j];
-    if (ev.status === '測定終了' && ev.date >= latestPen.date && (!latestMating || latestPen.date > latestMating)) {
-      breedingDone = toDateString(ev.date);
-    } else if (isPostMatingDoneStatus_(ev.status) && activeMating && ev.date >= latestMating) {
-      postMatingDone = toDateString(ev.date);
-    } else if (ev.status === '再発情確認終了' && activeMating && ev.date >= latestMating) {
-      reheatDone = toDateString(ev.date);
-    } else if (ev.status === '妊娠鑑定済' && activeMating && ev.date >= latestMating) {
-      pregDone = toDateString(ev.date);
-    } else if (ev.status === '空胎' && activeMating && ev.date >= latestMating) {
-      emptyDate = toDateString(ev.date);
-    }
-  }
-
-  var matingStatus = '';
-  if (activeMating) {
-    if (emptyDate) {
-      matingStatus = '空胎';
-      if (!reheatDone) reheatDone = emptyDate;
-    } else if (pregDone) {
-      matingStatus = '妊娠鑑定済';
-      if (!reheatDone) reheatDone = pregDone;
-    } else {
-      matingStatus = '通常';
-    }
-  }
-  btHistory.sort(function(a, b) { return String(b.date).localeCompare(String(a.date)); });
-  upsertCurrentRow_(ss, sn, {
-    sowNo: sn,
-    penNo: latestPen.penNo,
-    area: latestPen.area,
-    latestMoveDate: toDateString(latestPen.date),
-    latestMatingDate: latestMatingStr,
-    latestFarrowingDate: latestFarrowingStr,
-    matingStatus: matingStatus,
-    breedingDoneDate: breedingDone,
-    postMatingDoneDate: postMatingDone,
-    reheatDoneDate: reheatDone,
-    pregnancyDoneDate: pregDone,
-    emptyDate: emptyDate,
-    btHistory: btHistory.slice(0, 10)
-  });
+  var row = deriveCurrentRowForSow_(ss, sowNo);
+  if (!row) { removeCurrentRow_(ss, sowNo); return; }
+  upsertCurrentRow_(ss, sowNo, row);
 }
 
 function recordMovement(sowNo, penNo, dateStr, authToken) {
@@ -1187,6 +1120,7 @@ function recordMovement(sowNo, penNo, dateStr, authToken) {
     var ds = toDateString(date);
     markQueuedMutation_();
     ss.getSheetByName('繁殖管理').appendRow([date, sn, penNo, '', '']);
+    markSowHistoryDirty_();
     upsertCurrentRow_(ss, sn, {
       penNo: penNo,
       area: area,
@@ -1211,6 +1145,7 @@ function recordBTValue(sowNo, bt, dateStr, authToken) {
     var ds = toDateString(date);
     markQueuedMutation_();
     ss.getSheetByName('繁殖管理').appendRow([date, sn, '', bt, '']);
+    markSowHistoryDirty_();
     addBtToCurrent_(ss, sn, bt, ds);
     invalidateInitialCache_();
     return { success: true };
@@ -1230,6 +1165,7 @@ function recordStatusChange(sowNo, status, dateStr, authToken) {
     var ds = toDateString(date);
     markQueuedMutation_();
     ss.getSheetByName('繁殖管理').appendRow([date, sn, '', '', status]);
+    markSowHistoryDirty_();
     if (isRetiredStatus_(status)) {
       removeCurrentRow_(ss, sn);
     } else if (status === '測定終了') {
@@ -1240,8 +1176,9 @@ function recordStatusChange(sowNo, status, dateStr, authToken) {
       upsertCurrentRow_(ss, sn, { reheatDoneDate: ds });
     } else if (status === '妊娠鑑定済') {
       upsertCurrentRow_(ss, sn, { pregnancyDoneDate: ds, matingStatus: '妊娠鑑定済' });
-    } else if (status === '空胎') {
-      upsertCurrentRow_(ss, sn, { emptyDate: ds, matingStatus: '空胎' });
+    } else if (status === '空胎' || status === '流産') {
+      if (status === '流産') writeAbortionDate_(ss, sn, date);
+      upsertCurrentRow_(ss, sn, { emptyDate: ds, matingStatus: status });
     } else if (status === '通常') {
       upsertCurrentRow_(ss, sn, { matingStatus: '通常' });
     }
@@ -1252,62 +1189,62 @@ function recordStatusChange(sowNo, status, dateStr, authToken) {
   } finally { lock.releaseLock(); }
 }
 
-function recordMating(sowNo, dateStr, authToken) {
+function recordMating(sowNo, dateStr, authToken, options) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
     lock.waitLock(10000);
     var ss = getSpreadsheet();
-    var sn = String(sowNo);
-    var date = parseInputDate(dateStr);
+    var sn = normalizeSowNo(sowNo);
+    var date = parseEditableRecordDate_(dateStr, '種付日');
     var ds = toDateString(date);
-    markQueuedMutation_();
-    ss.getSheetByName('種付').appendRow([sn, date, '', '']);
-    markQueuedMutation_();
-    ss.getSheetByName('繁殖管理').appendRow([date, sn, '', '', '通常']);
-    upsertCurrentRow_(ss, sn, {
-      latestMatingDate: ds,
-      matingStatus: '通常',
-      breedingDoneDate: '',
-      postMatingDoneDate: '',
-      reheatDoneDate: '',
-      pregnancyDoneDate: '',
-      emptyDate: ''
-    });
-    // 種付Mapキャッシュを差分更新（シート再読み不要）
-    updateMatingMapCache_(sn, ds);
-    invalidateInitialCache_();
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  } finally { lock.releaseLock(); }
+    var matingSheet = ss.getSheetByName('種付');
+    var breedingSheet = ss.getSheetByName('繁殖管理');
+    if (!matingSheet || !breedingSheet) throw new Error('種付または繁殖管理シートが見つかりません');
+    var semen = parseMatingSemen_(options, ds);
+    if (options && options.semenCollectionDate && !semen) throw new Error('精液採取日を確認してください');
+    if (semen && (!isFinite(semen.semenAgeDays) || semen.semenAgeDays < 0 || Math.floor(semen.semenAgeDays) !== semen.semenAgeDays)) throw new Error('精液日齢を確認してください');
+    var maker = normalizeSemenMakerName_(options && options.semenMaker, 40);
+    var columns = {}, values = {};
+    if (semen) {
+      columns = ensureMatingSemenHeaders_(matingSheet);
+      values.collected = semen.semenCollectionDate; values.age = semen.semenAgeDays;
+    }
+    if (maker) { columns.maker = ensureMatingMakerColumn_(matingSheet); values.maker = maker; }
+    appendNamedRecord_(matingSheet, [sn, date, '', ''], columns, values);
+    breedingSheet.appendRow([date, sn, '', '', '通常']);
+    markSowHistoryDirty_();
+    upsertCurrentRow_(ss, sn, { latestMatingDate: ds, matingStatus: '通常', breedingDoneDate: '', postMatingDoneDate: '', reheatDoneDate: '', pregnancyDoneDate: '', emptyDate: '' });
+    updateMatingMapCache_(sn, ds); invalidateInitialCache_();
+    var result = { success: true };
+    if (semen) { result.semenCollectionDate = semen.semenCollectionDate; result.semenAgeDays = semen.semenAgeDays; }
+    if (maker) result.semenMaker = maker;
+    return result;
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { lock.releaseLock(); }
 }
 
-function recordFarrowing(sowNo, dateStr, totalBorn, stillBorn, authToken) {
+function recordFarrowing(sowNo, dateStr, totalBorn, stillBorn, authToken, stillBlack, sizeLevel, litterVar, memo) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
     lock.waitLock(10000);
-    var ss = getSpreadsheet();
-    var sn = String(sowNo);
-    var date = parseInputDate(dateStr);
-    var ds = toDateString(date);
-    markQueuedMutation_();
-    ss.getSheetByName('分娩').appendRow([sn, date, totalBorn || 0, stillBorn || 0]);
-    upsertCurrentRow_(ss, sn, {
-      latestFarrowingDate: ds,
-      matingStatus: '',
-      breedingDoneDate: '',
-      postMatingDoneDate: '',
-      reheatDoneDate: '',
-      pregnancyDoneDate: '',
-      emptyDate: ''
-    });
-    invalidateInitialCache_();
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  } finally { lock.releaseLock(); }
+    var ss = getSpreadsheet(), sn = normalizeSowNo(sowNo);
+    var date = parseEditableRecordDate_(dateStr, '分娩日'), ds = toDateString(date);
+    var total = parseEditableRecordCount_(totalBorn, '総産子数', 1);
+    var legacy = stillBlack === undefined && sizeLevel === undefined;
+    parseEditableRecordCount_(stillBorn, legacy ? '死産数' : '白子数', 0);
+    if (!legacy) parseEditableRecordCount_(stillBlack, '黒子数', 0);
+    var extras = parseFarrowingExtras_(legacy ? [sn, dateStr, total, stillBorn] : [sn, dateStr, total, stillBorn, stillBlack, sizeLevel, litterVar, memo]);
+    if (extras.stillTotal > total) throw new Error('死産数は総産子数以下で入力してください');
+    var sheet = ss.getSheetByName('分娩');
+    var columns = ensureFarrowingAnalysisHeaders_(sheet);
+    appendNamedRecord_(sheet, [sn, date, total, extras.stillTotal], columns, { white: extras.stillWhite, black: extras.stillBlack, size: extras.sizeLevel, variation: extras.litterVar, memo: extras.memo });
+    markSowHistoryDirty_();
+    upsertCurrentRow_(ss, sn, { latestFarrowingDate: ds, matingStatus: '', breedingDoneDate: '', postMatingDoneDate: '', reheatDoneDate: '', pregnancyDoneDate: '', emptyDate: '' });
+    invalidateInitialCache_(); return { success: true };
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { lock.releaseLock(); }
 }
 
 /**
@@ -1339,8 +1276,8 @@ function recordWeaning(sowNo, dateStr, weanedCount, targetPen, authToken) {
     if (isNaN(date.getTime()) || toDateString(date) !== inputDate) throw new Error('離乳日を確認してください');
     var ds = toDateString(date);
 
-    var current = findCurrentRow_(ensureCurrentStatusSheet_(ss), sn);
-    if (!current.row || current.row.area !== '分娩舎') {
+    var current = getCurrentStatusRows_(ss).filter(function(row) { return String(row.sowNo) === sn; })[0];
+    if (!current || current.area !== '分娩舎') {
       throw new Error('No.' + sn + ' は現在、分娩舎にいません');
     }
 
@@ -1371,7 +1308,9 @@ function recordWeaning(sowNo, dateStr, weanedCount, targetPen, authToken) {
         emptyDate: ''
       });
     } catch (writeError) {
+      markQueuedMutation_();
       if (wroteBreeding && breedingSheet.getLastRow() >= breedingRow) breedingSheet.deleteRow(breedingRow);
+      markQueuedMutation_();
       if (wroteWeaning && weaningSheet.getLastRow() >= weaningRow) weaningSheet.deleteRow(weaningRow);
       try { syncCurrentStatusForSow_(ss, sn); } catch (syncError) {}
       throw writeError;
@@ -1429,6 +1368,7 @@ function updateMatingRecord(sowNo, oldDateStr, newDateStr, authToken) {
 
     try { getCache_().remove(CACHE_KEY_MATING); } catch (cacheError) {}
     syncCurrentStatusForSow_(ss, sn);
+    if (typeof invalidateSowHistory_ === 'function') invalidateSowHistory_();
     invalidateInitialCache_();
     return { success: true, alreadyUpdated: !targetRow };
   } catch (e) {
@@ -1491,8 +1431,26 @@ function updateLifecycleRecord_(sheetName, sowNo, oldDateStr, oldValue1, oldValu
       return { success: false, error: '修正対象の' + sheetName + '記録が見つかりません' };
     }
 
+    var split = null;
+    if (targetRow && sheetName === '分娩' && typeof namedColumns_ === 'function') {
+      var columns = namedColumns_(data[0] || [], FARROWING_FIELDS);
+      var white = namedValue_(data[targetRow - 1], columns, 'white'), black = namedValue_(data[targetRow - 1], columns, 'black');
+      if (columns.white && columns.black && white !== '' && black !== '' && Number(white) + Number(black) === Number(oldValue2)) {
+        if (value2 < Number(black)) throw new Error('死産数が保存済み黒子数より少ないため、白子・黒子の内訳を確認してください');
+        split = { column: columns.white, value: value2 - Number(black) };
+      }
+    }
+    var nursingDateChanges = null;
+    if (targetRow && String(oldDateStr) !== String(newDateStr)) {
+      if (sheetName === '分娩') nursingDateChanges = prepareNursingFarrowingDateChange_(ss, sn, String(oldDateStr), String(newDateStr), data, targetRow);
+      if (sheetName === '離乳') validateWeaningCycleDateChange_(ss, sn, String(oldDateStr), String(newDateStr));
+    }
     markQueuedMutation_();
     if (targetRow) sheet.getRange(targetRow, 2, 1, 3).setValues([[newDate, value1, value2]]);
+    if (split) sheet.getRange(targetRow, split.column).setValue(split.value);
+    if (nursingDateChanges) {
+      nursingDateChanges.rows.forEach(function(rowNumber) { nursingDateChanges.sheet.getRange(rowNumber, 2).setValue(newDate); });
+    }
 
     // 離乳登録時に同時作成した繁殖舎移動の日付も揃える。
     if (updateWeaningMove) {
@@ -1511,6 +1469,7 @@ function updateLifecycleRecord_(sheetName, sowNo, oldDateStr, oldValue1, oldValu
     }
 
     syncCurrentStatusForSow_(ss, sn);
+    if (typeof invalidateSowHistory_ === 'function') invalidateSowHistory_();
     invalidateInitialCache_();
     return { success: true, alreadyUpdated: !targetRow };
   } catch (e) {
@@ -1555,6 +1514,7 @@ function updateBTRecord(sowNo, oldDateStr, oldBt, newDateStr, newBt, authToken) 
       sheet.getRange(targetRow, 4).setValue(bt);
     }
     syncCurrentStatusForSow_(ss, sn);
+    if (typeof invalidateSowHistory_ === 'function') invalidateSowHistory_();
     invalidateInitialCache_();
     return { success: true, alreadyUpdated: !targetRow };
   } catch (e) {
@@ -1579,6 +1539,60 @@ function parseEditableRecordCount_(value, label, minimum) {
   return number;
 }
 
+/** Validate every related date before the first write; nursing records use sow/date as their cycle key. */
+function prepareNursingFarrowingDateChange_(ss, sn, oldDate, newDate, farrowingData, targetRow) {
+  var lower = oldDate < newDate ? oldDate : newDate;
+  var upper = oldDate > newDate ? oldDate : newDate;
+  for (var f = 1; f < farrowingData.length; f++) {
+    if (f + 1 === targetRow || normalizeSowNo(farrowingData[f][0]) !== sn) continue;
+    var otherDate = toDateString(farrowingData[f][1]);
+    if (otherDate >= lower && otherDate <= upper) throw new Error('同じ日または訂正区間に別の分娩記録があります。分娩日と哺乳記録を確認してください');
+  }
+  var nursingSheet = ss.getSheetByName('哺乳群編成');
+  var rows = [];
+  if (nursingSheet) {
+    var nursingData = nursingSheet.getDataRange().getValues();
+    for (var n = 1; n < nursingData.length; n++) {
+      var entry = nursingData[n];
+      if (normalizeSowNo(entry[0]) !== sn) continue;
+      var cycleDate = toDateString(entry[1]), eventDate = toDateString(entry[2]);
+      if (cycleDate === newDate) throw new Error('訂正先の分娩日に哺乳記録があります。関連する分娩日を確認してください');
+      if (cycleDate === oldDate) {
+        if (!eventDate || eventDate < newDate) throw new Error('哺乳記録日より後の分娩日には訂正できません。関連する日付を確認してください');
+        rows.push(n + 1);
+      } else if (!cycleDate && eventDate >= lower && eventDate < upper) {
+        throw new Error('訂正によって哺乳記録の対象周期が変わります。関連する日付を確認してください');
+      }
+    }
+  }
+  // Legacy deaths and weaning records have no explicit farrowing key; do not silently move them between cycles.
+  ['ほ育事故', '離乳'].forEach(function(name) {
+    var relatedSheet = ss.getSheetByName(name);
+    if (!relatedSheet) return;
+    var related = relatedSheet.getDataRange().getValues();
+    for (var i = 1; i < related.length; i++) {
+      if (normalizeSowNo(related[i][0]) !== sn) continue;
+      var date = toDateString(related[i][1]);
+      if (date >= lower && date < upper) throw new Error(name + '記録の対象周期が変わるため、関連する分娩日を確認してください');
+    }
+  });
+  return { sheet: nursingSheet, rows: rows };
+}
+
+function validateWeaningCycleDateChange_(ss, sn, oldDate, newDate) {
+  var farrowingSheet = ss.getSheetByName('分娩');
+  if (!farrowingSheet) return;
+  var rows = farrowingSheet.getDataRange().getValues();
+  var oldCycle = '', newCycle = '';
+  for (var i = 1; i < rows.length; i++) {
+    if (normalizeSowNo(rows[i][0]) !== sn) continue;
+    var date = toDateString(rows[i][1]);
+    if (date <= oldDate && date > oldCycle) oldCycle = date;
+    if (date <= newDate && date > newCycle) newCycle = date;
+  }
+  if (oldCycle !== newCycle) throw new Error('分娩周期を跨ぐ離乳日の訂正です。関連する分娩日を確認してください');
+}
+
 /**
  * 種付シートの1行を削除（タイプミス修正用）
  * 末尾から検索して母豚No+日付一致の最初の行を削除
@@ -1600,7 +1614,10 @@ function deleteMatingRecord(sowNo, dateStr, authToken) {
       if (dateStr && toDateString(row[1]) !== dateStr) continue;
 
       markQueuedMutation_();
+
       sheet.deleteRow(i + 1);
+
+      invalidateSowHistory_();
       // 種付Mapキャッシュは末尾200行から再構築されるので、削除後はリセット
       try { getCache_().remove(CACHE_KEY_MATING); } catch(e) {}
       syncCurrentStatusForSow_(ss, sn);
@@ -1641,7 +1658,10 @@ function deleteLifecycleRecord_(sheetName, sowNo, dateStr, value1, value2) {
       if (value2 !== null && value2 !== undefined && value2 !== '' && Number(row[3]) !== Number(value2)) continue;
 
       markQueuedMutation_();
+
       sheet.deleteRow(i + 1);
+
+      invalidateSowHistory_();
       syncCurrentStatusForSow_(ss, sn);
       invalidateInitialCache_();
       return { success: true };
@@ -1675,7 +1695,11 @@ function deleteBreedingRecord(sowNo, dateStr, penNo, bt, status, authToken) {
       if (status && String(row[4]) !== String(status)) continue;
 
       markQueuedMutation_();
+
       sheet.deleteRow(i + 1);
+
+      invalidateSowHistory_();
+      if (row[4] === '流産') undoAbortionDate_(ss, sn, row[0]);
       syncCurrentStatusForSow_(ss, sn);
       invalidateInitialCache_();
       return { success: true };
@@ -1696,37 +1720,237 @@ function getRecentAccidents_(ss) {
   if (!sheet || sheet.getLastRow() <= 1) return [];
   var data = getSheetDataTail(ss, 'ほ育事故', 30);
   var result = [];
+  var columns = namedColumns_(data[0] || [], ACCIDENT_FIELDS);
   for (var i = 1; i < data.length; i++) {
     var sowNo = normalizeSowNo(data[i][0]);
     var date = data[i][1];
     var count = Number(data[i][2]) || 0;
     if (!sowNo) continue;
-    result.push({ sowNo: sowNo, date: date instanceof Date ? toDateString(date) : String(date), count: count });
+    result.push({
+      sowNo: sowNo,
+      date: date instanceof Date ? toDateString(date) : String(date),
+      count: count,
+      cause: normalizeDeathCause_(namedValue_(data[i], columns, 'cause')) || '',
+      weightKg: namedValue_(data[i], columns, 'weight') !== '' && namedValue_(data[i], columns, 'weight') !== undefined ? Number(namedValue_(data[i], columns, 'weight')) : '',
+      memo: String(namedValue_(data[i], columns, 'memo') || '')
+    });
   }
   result.sort(function(a, b) { return b.date.localeCompare(a.date); });
   return result;
 }
 
 /** ほ育事故を記録 シート列: [母豚No, 日付, 頭数] */
-function recordNursingAccident(sowNo, dateStr, count, authToken) {
+function recordNursingAccident(sowNo, dateStr, count, authToken, cause, weightKg, memo) {
   requireAuth_(authToken);
   var lock = getQueuedWriteLock_();
   try {
     lock.waitLock(10000);
-    var ss = getSpreadsheet();
-    var sheet = ss.getSheetByName('ほ育事故');
-    if (!sheet) {
-      sheet = ss.insertSheet('ほ育事故');
-      sheet.getRange(1, 1, 1, 3).setValues([['母豚No', '日付', '頭数']]);
-      sheet.getRange(1, 1, 1, 3).setFontWeight('bold').setBackground('#d93025').setFontColor('#ffffff');
-      sheet.getRange('B2:B').setNumberFormat('yyyy/mm/dd');
+    var sn = normalizeSowNo(sowNo), date = parseEditableRecordDate_(dateStr, '記録日');
+    var number = parseEditableRecordCount_(count, '頭数', 1);
+    var ss = getSpreadsheet(), sheet = ss.getSheetByName('ほ育事故');
+    if (!sheet) { markQueuedMutation_(); sheet = ss.insertSheet('ほ育事故'); }
+    var columns = ensureAccidentAnalysisHeaders_(sheet);
+    var weight = weightKg === '' || weightKg === undefined || weightKg === null ? '' : Number(weightKg);
+    if (!isFinite(weight) || weight < 0) throw new Error('体重を確認してください');
+    appendNamedRecord_(sheet, [sn, date, number], columns, { cause: normalizeDeathCause_(cause) || '', weight: weight, memo: String(memo || '') });
+    invalidateInitialCache_(); return { success: true };
+  } catch (e) { return { success: false, error: e.message }; }
+  finally { lock.releaseLock(); }
+}
+
+
+function findAbortionMatingRow_(ss, sowNo, date) {
+  var mating = getSheetData(ss, '種付');
+  var latest = null;
+  var rowIndex = 0;
+  for (var i = 1; i < mating.length; i++) {
+    var d = mating[i][1];
+    if (normalizeSowNo(mating[i][0]) !== sowNo || !(d instanceof Date) || d > date) continue;
+    if (!latest || d >= latest) { latest = d; rowIndex = i + 1; }
+  }
+  var farrowing = getSheetData(ss, '分娩');
+  for (var j = 1; latest && j < farrowing.length; j++) {
+    var f = farrowing[j][1];
+    if (normalizeSowNo(farrowing[j][0]) === sowNo && f instanceof Date && f > latest && f <= date) return 0;
+  }
+  return rowIndex;
+}
+
+
+function writeAbortionDate_(ss, sowNo, date) {
+  var rowIndex = findAbortionMatingRow_(ss, sowNo, date);
+  if (rowIndex) {
+    ss.getSheetByName('種付').getRange(rowIndex, 4).setValue(date);
+    invalidateSowHistory_();
+  }
+  else console.log('流産: 有効な種付行なし No.' + sowNo);
+}
+
+
+function undoAbortionDate_(ss, sowNo, date) {
+  var mating = getSheetData(ss, '種付');
+  var breeding = getSheetData(ss, '繁殖管理');
+  for (var i = 1; i < mating.length; i++) {
+    if (normalizeSowNo(mating[i][0]) !== sowNo || toDateString(mating[i][3]) !== toDateString(date)) continue;
+    var remaining = '';
+    for (var j = 1; j < breeding.length; j++) {
+      var row = breeding[j];
+      if (normalizeSowNo(row[1]) !== sowNo || row[4] !== '流産' || !(row[0] instanceof Date)) continue;
+      if (findAbortionMatingRow_(ss, sowNo, row[0]) === i + 1 && (!remaining || row[0] > remaining)) remaining = row[0];
     }
-    var sn = String(sowNo);
-    markQueuedMutation_();
-    sheet.appendRow([sn, parseInputDate(dateStr), count]);
-    invalidateInitialCache_();
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  } finally { lock.releaseLock(); }
+    ss.getSheetByName('種付').getRange(i + 1, 4).setValue(remaining);
+    invalidateSowHistory_();
+  }
+}
+
+
+function parseMatingSemen_(options, matingDateStr) {
+  if (!options || typeof options.semenCollectionDate !== 'string') return null;
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(options.semenCollectionDate.trim());
+  if (!m) return null;
+  var collected = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (collected.getMonth() !== Number(m[2]) - 1 || collected.getDate() !== Number(m[3])) return null;
+  var semenCollectionDate = m[1] + '-' + m[2] + '-' + m[3];
+  var age = options.semenAgeDays;
+  if (age === undefined || age === null || age === '' || !isFinite(Number(age))) {
+    var mate = parseInputDate(matingDateStr);
+    age = Math.round((mate.getTime() - collected.getTime()) / 86400000);
+  } else {
+    age = Number(age);
+  }
+  return { semenCollectionDate: semenCollectionDate, semenAgeDays: age };
+}
+
+
+function ensureMatingSemenHeaders_(sheet) {
+  if (!sheet) throw new Error('種付シートが見つかりません');
+  return ensureNamedColumns_(sheet, { collected: ['精液採取日'], age: ['精液日齢'] });
+}
+
+var MATING_SEMEN_HEADERS = ['精液採取日', '精液日齢'];
+
+
+function deriveCurrentRowForSow_(ss, sowNo, source) {
+  var sn = String(sowNo);
+  var breeding = source ? source.breeding : getSheetData(ss, '繁殖管理');
+  var mating = source ? source.mating : getSheetData(ss, '種付');
+  var farrowing = source ? source.farrowing : getSheetData(ss, '分娩');
+  var latestMating = latestDateForSow_(mating, 0, 1, sn);
+  var latestFarrowing = latestDateForSow_(farrowing, 0, 1, sn);
+
+  var latestPen = null;
+  var latestStatus = null;
+  var statusEvents = [];
+  var btHistory = [];
+  for (var i = 1; i < breeding.length; i++) {
+    var row = breeding[i];
+    if (normalizeSowNo(row[1]) !== sn) continue;
+    var d = row[0];
+    if (!(d instanceof Date)) continue;
+    var penNo = normalizePenNo(row[2]);
+    var bt = row[3];
+    var status = row[4] || '';
+    if (penNo && (!latestPen || d >= latestPen.date)) {
+      latestPen = { date: d, penNo: penNo, area: source ? (source.penAreas[penNo] || '') : getPenAreaForCurrent_(ss, penNo) };
+    }
+    if (status) {
+      statusEvents.push({ date: d, status: status });
+      if (!latestStatus || shouldReplaceStatus_(latestStatus, status, d)) {
+        latestStatus = { date: d, status: status };
+      }
+    }
+    if (bt !== '' && bt !== null && bt !== undefined) {
+      btHistory.push({ date: toDateString(d), bt: bt });
+    }
+  }
+
+  if (!latestPen || (latestStatus && isRetiredStatus_(latestStatus.status))) {
+    return null;
+  }
+
+  var latestMatingStr = latestMating ? toDateString(latestMating) : '';
+  var latestFarrowingStr = latestFarrowing ? toDateString(latestFarrowing) : '';
+  var activeMating = latestMating && (!latestFarrowing || latestMating >= latestFarrowing);
+  var breedingDone = '';
+  var postMatingDone = '';
+  var reheatDone = '';
+  var pregDone = '';
+  var emptyDate = '';
+  var emptyStatus = '';
+  statusEvents.sort(function(a, b) { return a.date - b.date; });
+  for (var j = 0; j < statusEvents.length; j++) {
+    var ev = statusEvents[j];
+    if (ev.status === '測定終了' && ev.date >= latestPen.date && (!latestMating || latestPen.date > latestMating)) {
+      breedingDone = toDateString(ev.date);
+    } else if (isPostMatingDoneStatus_(ev.status) && activeMating && ev.date >= latestMating) {
+      postMatingDone = toDateString(ev.date);
+    } else if (ev.status === '再発情確認終了' && activeMating && ev.date >= latestMating) {
+      reheatDone = toDateString(ev.date);
+    } else if (ev.status === '妊娠鑑定済' && activeMating && ev.date >= latestMating) {
+      pregDone = toDateString(ev.date);
+    } else if ((ev.status === '空胎' || ev.status === '流産') && activeMating && ev.date >= latestMating) {
+      emptyDate = toDateString(ev.date);
+      emptyStatus = ev.status;
+    }
+  }
+
+  // 空胎・流産後の測定終了は、空胎/流産日（=最新種付以降）以降のものを保持する
+  // （朝リストで測定終了から15日間だけ非表示にするため）。
+  // 新しい種付より前の測定終了は emptyDate が付かないため持ち越さない。
+  if (activeMating && (emptyStatus === '空胎' || emptyStatus === '流産') && emptyDate) {
+    for (var k = 0; k < statusEvents.length; k++) {
+      var doneEv = statusEvents[k];
+      if (doneEv.status !== '測定終了') continue;
+      var doneStr = toDateString(doneEv.date);
+      if (doneStr >= emptyDate && doneStr > breedingDone) breedingDone = doneStr;
+    }
+  }
+
+  var matingStatus = '';
+  if (activeMating) {
+    if (emptyDate) {
+      matingStatus = emptyStatus;
+      if (!reheatDone) reheatDone = emptyDate;
+    } else if (pregDone) {
+      matingStatus = '妊娠鑑定済';
+      if (!reheatDone) reheatDone = pregDone;
+    } else {
+      matingStatus = '通常';
+    }
+  }
+  btHistory.sort(function(a, b) { return String(b.date).localeCompare(String(a.date)); });
+  return {
+    sowNo: sn,
+    penNo: latestPen.penNo,
+    area: latestPen.area,
+    latestMoveDate: toDateString(latestPen.date),
+    latestMatingDate: latestMatingStr,
+    latestFarrowingDate: latestFarrowingStr,
+    matingStatus: matingStatus,
+    breedingDoneDate: breedingDone,
+    postMatingDoneDate: postMatingDone,
+    reheatDoneDate: reheatDone,
+    pregnancyDoneDate: pregDone,
+    emptyDate: emptyDate,
+    btHistory: btHistory.slice(0, 10)
+  };
+}
+
+/** Build a compatible current view without touching source or index sheets. */
+function deriveCurrentStatusRows_(ss) {
+  var groups = Object.create(null);
+  var definitions = [['繁殖管理', 'breeding', 1], ['種付', 'mating', 0], ['分娩', 'farrowing', 0]];
+  var penAreas = Object.create(null);
+  var pens = getSheetData(ss, 'ペンマスタ');
+  for (var p = 1; p < pens.length; p++) penAreas[normalizePenNo(pens[p][0])] = String(pens[p][1] || '');
+  definitions.forEach(function(definition) {
+    var rows = getSheetData(ss, definition[0]);
+    for (var i = 1; i < rows.length; i++) {
+      var sowNo = normalizeSowNo(rows[i][definition[2]]);
+      if (!sowNo) continue;
+      if (!groups[sowNo]) groups[sowNo] = { breeding: [[]], mating: [[]], farrowing: [[]], penAreas: penAreas };
+      groups[sowNo][definition[1]].push(rows[i]);
+    }
+  });
+  return Object.keys(groups).map(function(sowNo) { return deriveCurrentRowForSow_(ss, sowNo, groups[sowNo]); }).filter(function(row) { return !!row; });
 }
