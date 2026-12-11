@@ -63,9 +63,9 @@ var Nursing = {
     Nursing.render();
   },
 
-  applyWeaningLocal: function(sowNo, dateStr, weaned, deaths, memo) {
+  applyWeaningLocal: function(sowNo, dateStr, weaned, deaths, memo, farrowDate) {
     var item = Nursing.findItem(sowNo);
-    if (!item || !dateStr || dateStr < item.farrowDate) return;
+    if (!item || !dateStr || dateStr < item.farrowDate || (farrowDate && farrowDate !== item.farrowDate)) return;
     item.weaning = { date: dateStr, weaned: weaned, deaths: deaths, memo: memo || '' };
     Nursing.render();
   },
@@ -233,6 +233,35 @@ var Nursing = {
   },
 
   // === 群編成モーダル ===
+  validateEntryCycle: function(sowNo, farrowDate, dateStr) {
+    var item = Nursing.findItem(sowNo);
+    if (!item || !farrowDate || item.farrowDate !== farrowDate) {
+      App.toast('対象の分娩記録が変わっています。画面を更新して確認してください');
+      return null;
+    }
+    if (dateStr < farrowDate) {
+      App.toast('記録日は分娩日（' + farrowDate + '）以降を指定してください');
+      return null;
+    }
+    var snapshot = typeof App.readSnapshot === 'function' ? App.readSnapshot() : null;
+    var saved = snapshot && snapshot.nursingList || [];
+    for (var i = 0; i < saved.length; i++) {
+      if (String(saved[i].sowNo) === String(sowNo) && saved[i].farrowDate > farrowDate) {
+        App.toast('新しい分娩記録があります。画面を更新して確認してください');
+        return null;
+      }
+    }
+    return item;
+  },
+
+  validateLossCount: function(item, count, label) {
+    if (count > Number(item.currentCount)) {
+      App.toast(label + '頭数が記録上の残り' + item.currentCount + '頭を超えています。群編成・里子・死亡の記録を確認してください');
+      return false;
+    }
+    return true;
+  },
+
   openGroupModal: function(sowNo) {
     var it = Nursing.findItem(sowNo);
     Nursing.selectedSow = String(sowNo);
@@ -264,6 +293,7 @@ var Nursing = {
 
     if (!sowNo) return;
     if (!dateStr) { App.toast('記録日を入力してください'); return; }
+    if (!Nursing.validateEntryCycle(sowNo, farrowDate, dateStr)) return;
     if (countVal === '' || !Number.isInteger(count) || count < 0) {
       App.toast('保育開始頭数を入力してください');
       return;
@@ -276,7 +306,7 @@ var Nursing = {
 
     if (!await OfflineSync.enqueueDurably('recordNursingGroup', [sowNo, farrowDate, dateStr, count, sizeClass, memo], { applyLocal: function() {
     var it = Nursing.findItem(sowNo);
-    if (it) {
+    if (it && it.farrowDate === farrowDate) {
       it.groupCount = count;
       it.sizeClass = sizeClass;
       it.groupDate = dateStr;
@@ -324,11 +354,11 @@ var Nursing = {
     if (!dateStr) { App.toast('記録日を入力してください'); return; }
     if (!Number.isInteger(count) || count <= 0) { App.toast('頭数を入力してください'); return; }
     if (type !== '里子入' && type !== '里子出') { App.toast('里子の入・出を選んでください'); return; }
-
-
+    var item = Nursing.validateEntryCycle(sowNo, farrowDate, dateStr);
+    if (!item || (type === '里子出' && !Nursing.validateLossCount(item, count, '里子出'))) return;
     if (!await OfflineSync.enqueueDurably('recordNursingEvent', [sowNo, farrowDate, dateStr, type, count, '', '', memo], { applyLocal: function() {
     var it = Nursing.findItem(sowNo);
-    if (it) {
+    if (it && it.farrowDate === farrowDate) {
       if (type === '里子入') it.fosterIn += count;
       else it.fosterOut += count;
       var base = it.groupCount !== null ? it.groupCount : it.liveBorn;
@@ -367,8 +397,8 @@ var Nursing = {
     if (!sowNo) return;
     if (!dateStr) { App.toast('記録日を入力してください'); return; }
     if (!Number.isInteger(count) || count <= 0) { App.toast('頭数を入力してください'); return; }
-
-
+    var item = Nursing.validateEntryCycle(sowNo, farrowDate, dateStr);
+    if (!item || !Nursing.validateLossCount(item, count, '死亡')) return;
     if (!await OfflineSync.enqueueDurably('recordNursingEvent', [sowNo, farrowDate, dateStr, '死亡', count, cause, weight, memo], { applyLocal: function() {
     Nursing.applyDeathLocal(sowNo, dateStr, count, cause, memo, farrowDate);
     if (typeof Farrowing !== 'undefined' && Farrowing.accidentList) {
@@ -400,6 +430,7 @@ var Nursing = {
     }
     var it = Nursing.findItem(sowNo);
     Nursing.selectedSow = String(sowNo);
+    Nursing.selectedFarrowDate = it ? (it.farrowDate || '') : '';
     document.getElementById('wean-sow-label').textContent = 'No.' + sowNo;
     App.setDateDefault('wean-date');
     document.getElementById('wean-count').value = it ? it.currentCount : '';
@@ -418,6 +449,7 @@ var Nursing = {
 
   submitWeaning: async function() {
     var sowNo = Nursing.selectedSow;
+    var farrowDate = Nursing.selectedFarrowDate;
     var dateStr = document.getElementById('wean-date').value;
     var countVal = document.getElementById('wean-count').value;
     var weaned = Number(countVal);
@@ -430,6 +462,7 @@ var Nursing = {
       return;
     }
     if (!dateStr) { App.toast('離乳日を入力してください'); return; }
+    if (!Nursing.validateEntryCycle(sowNo, farrowDate, dateStr)) return;
     if (countVal === '' || !Number.isInteger(weaned) || weaned < 0) {
       App.toast('離乳頭数を入力してください');
       return;
@@ -437,9 +470,9 @@ var Nursing = {
     if (!Number.isInteger(deaths) || deaths < 0) { App.toast('死亡数を確認してください'); return; }
 
 
-    if (!await OfflineSync.enqueueDurably('recordNursingWeaning', [sowNo, dateStr, weaned, deaths, memo], {
+    if (!await OfflineSync.enqueueDurably('recordNursingWeaning', [sowNo, dateStr, weaned, deaths, memo, farrowDate], {
       applyLocal: function() {
-        Nursing.applyWeaningLocal(sowNo, dateStr, weaned, deaths, memo);
+        Nursing.applyWeaningLocal(sowNo, dateStr, weaned, deaths, memo, farrowDate);
       },
       onSuccess: function() {
         if (typeof SowCard !== 'undefined') SowCard.refreshIfVisible(sowNo);
