@@ -491,19 +491,29 @@
 
 <!-- 里子（入/出）モーダル -->
 <div class="modal-overlay" id="nursing-foster-modal">
-  <div class="modal-content" style="position:relative">
-    <button class="modal-close" aria-label="閉じる" onclick="App.hideModal('nursing-foster-modal')">&times;</button>
-    <div class="modal-title">里子記録 <span id="nf-sow-label"></span></div>
-    <div class="choice-chips" id="nf-type-chips" role="group" aria-label="この母豚の区分">
-      <button type="button" data-val="里子出" onclick="Nursing.selectFosterType('里子出')">里子出（出す）</button>
-      <button type="button" data-val="里子入" onclick="Nursing.selectFosterType('里子入')">里子入（受ける）</button>
+  <div class="modal-content" id="nf-content" style="position:relative">
+    <button class="modal-close" aria-label="閉じる" onclick="Nursing.closeFoster()">&times;</button>
+    <div class="modal-title"><span id="nf-title">里子記録</span> <span id="nf-sow-label"></span></div>
+    <div id="nf-create">
+      <div class="choice-chips" id="nf-type-chips" role="group" aria-label="この母豚の区分">
+        <button type="button" data-val="里子出" onclick="Nursing.selectFosterType('里子出')">里子出（出す）</button>
+        <button type="button" data-val="里子入" onclick="Nursing.selectFosterType('里子入')">里子入（受ける）</button>
+      </div>
+      <p class="nf-note">両方に記録します。相手への再入力は不要です。</p>
     </div>
-    <p class="nf-note">両方に記録します。相手への再入力は不要です。</p>
-    <div class="form-group">
+    <div id="nf-edit" hidden>
+      <div id="nf-original"></div>
+      <div class="choice-chips" role="group" aria-label="里子記録の操作">
+        <button type="button" id="nf-modify" onclick="Nursing.toggleFosterDelete(false)">修正</button>
+        <button type="button" id="nf-delete" onclick="Nursing.toggleFosterDelete(true)">削除</button>
+      </div>
+      <p class="nf-note" id="nf-action-note"></p>
+    </div>
+    <div class="form-group" id="nf-pen-group">
       <label id="nf-pen-label">移動先ペン（必須）</label>
       <div class="choice-chips" id="nf-pen-chips" role="group" aria-labelledby="nf-pen-label"></div>
     </div>
-    <div class="form-group">
+    <div class="form-group" id="nf-count-group">
       <div class="nf-count-field">
         <label for="nf-count" id="nf-count-label">移動頭数（必須）</label>
         <input type="number" id="nf-count" inputmode="numeric" min="1" step="1" oninput="Nursing.previewFoster()" placeholder="頭数"> 頭
@@ -511,14 +521,14 @@
       <div class="choice-chips" id="nf-count-chips" role="group" aria-labelledby="nf-count-label"></div>
     </div>
     <div id="nf-preview" aria-live="polite"></div>
-    <div class="form-row">
+    <div class="form-row" id="nf-details">
       <div class="form-group">
         <label for="nf-date">移動日</label>
         <input type="date" id="nf-date" oninput="Nursing.previewFoster()">
       </div>
       <div class="form-group">
         <label for="nf-memo">メモ</label>
-        <input type="text" id="nf-memo" placeholder="任意">
+        <input type="text" id="nf-memo" placeholder="任意" oninput="Nursing.previewFoster()">
       </div>
     </div>
     <button id="nf-submit" type="button" class="submit-btn" disabled onclick="Nursing.submitFoster()">両方に登録する</button>
