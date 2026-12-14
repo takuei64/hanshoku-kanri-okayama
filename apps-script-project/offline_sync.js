@@ -121,7 +121,7 @@ function queuedErrorResult_(error) {
 
 function validateQueuedOperation_(operation) {
   if (!operation || typeof operation !== 'object') return '送信データが不正です';
-  if (!/^[A-Za-z0-9_-]{8,120}$/.test(String(operation.id || ''))) return '操作IDが不正です';
+  if (!validOperationId_(operation.id)) return '操作IDが不正です';
   if (!Array.isArray(operation.args)) return '送信項目が不正です';
 
   var allowed = {
@@ -148,6 +148,7 @@ function validateQueuedOperation_(operation) {
     recordNursingGroup: 6,
     recordNursingEvent: 8,
     recordFosterTransfer: 9,
+    changeFosterTransfer: 3,
     recordNursingWeaning: [5, 6],
     upsertSowMaster: 4,
     batchUpsertSowMaster: 1
@@ -159,6 +160,17 @@ function validateQueuedOperation_(operation) {
   if (type === 'recordPenTasks' && !Array.isArray(operation.args[1])) return '作業項目が不正です';
   if (type === 'saveSemenMakers') return Array.isArray(operation.args[0]) ? '' : 'メーカー一覧が不正です';
   if (type === 'batchUpsertSowMaster') return Array.isArray(operation.args[0]) && operation.args[0].length ? '' : '母豚マスターの一覧が不正です';
+  if (type === 'changeFosterTransfer') {
+    // 旧版で自動作成した対だけは空のIDで照合する。削除時は変更後の値をnullにする。
+    var previousId = operation.args[0], previous = operation.args[1], next = operation.args[2];
+    if ((previousId !== '' && !validOperationId_(previousId)) || previousId === operation.id) return '里子移動IDを確認してください';
+    var error = validateQueuedOperation_({ type: 'recordFosterTransfer', id: operation.id, args: previous });
+    if (error || next === null) return error;
+    error = validateQueuedOperation_({ type: 'recordFosterTransfer', id: operation.id, args: next });
+    if (error) return error;
+    if (previous[0] !== next[0] || previous[1] !== next[1] || previous[2] !== next[2]) return '元の里子記録の移動元を確認してください';
+    return '';
+  }
   if (!String(operation.args[0] === null || operation.args[0] === undefined ? '' : operation.args[0]).trim()) return '対象の母豚NoまたはPENを確認してください';
   var dateColumns = {
     recordMovement: [2], recordBTValue: [2], recordStatusChange: [2], recordMating: [1],
@@ -191,7 +203,8 @@ function validateQueuedOperation_(operation) {
     for (var t = 0; t < transfer.length; t++) {
       if (t !== 7 && typeof transfer[t] !== 'string') return '里子の送信項目が不正です';
     }
-    if (!transfer[3].trim() || transfer[0].trim() === transfer[3].trim()) return '移動元と移動先の母豚Noを確認してください';
+    if (!transfer[3].trim() || transfer[0].trim() === transfer[3].trim() ||
+        /^\s*=/.test(transfer[0]) || /^\s*=/.test(transfer[3])) return '移動元と移動先の母豚Noを確認してください';
     var fosterPen = /^10(?:0[1-9]|1[01])$/;
     if (!fosterPen.test(transfer[2]) || !fosterPen.test(transfer[5]) || transfer[2] === transfer[5]) return '移動元と移動先は1001～1011の異なるペンを指定してください';
     if (!Number.isSafeInteger(transfer[7]) || transfer[7] < 1) return '里子頭数は1以上の整数で入力してください';
@@ -213,6 +226,10 @@ function validateQueuedOperation_(operation) {
   return '';
 }
 
+function validOperationId_(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{8,120}$/.test(id);
+}
+
 function queuedMatingOptions_(operation) {
   if (!operation || operation.type !== 'recordMating') return null;
   var options = {};
@@ -230,6 +247,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     recordMovement: ['繁殖管理', 'ペンマスタ'], recordBTValue: ['繁殖管理'], recordStatusChange: ['繁殖管理'],
     recordMating: ['種付', '繁殖管理'], recordFarrowing: ['分娩'], recordWeaning: ['離乳', '繁殖管理', 'ペンマスタ'],
     recordFosterTransfer: ['繁殖管理', 'ペンマスタ', '種付', '分娩', '離乳', 'ほ育事故'],
+    changeFosterTransfer: ['哺乳群編成', '繁殖管理', 'ペンマスタ', '種付', '分娩', '離乳', 'ほ育事故'],
     deleteBreedingRecord: ['繁殖管理'], deleteMatingRecord: ['種付'], deleteFarrowingRecord: ['分娩'], deleteWeaningRecord: ['離乳'],
     updateMatingRecord: ['種付'], updateFarrowingRecord: ['分娩'], updateWeaningRecord: ['離乳'], updateBTRecord: ['繁殖管理']
   }[type] || [];
@@ -265,7 +283,8 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     case 'recordNursingEvent':
       return recordNursingEvent(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], authToken);
     case 'recordFosterTransfer':
-      return recordFosterTransfer_(ss, args);
+    case 'changeFosterTransfer':
+      return saveFosterTransfer_(ss, operation);
     case 'recordMatingPlan':
       return recordMatingPlan(args[0], args[1], args[2], args[3], authToken);
     case 'deleteMatingPlan':
