@@ -225,14 +225,16 @@ test('one foster transfer writes two matched rows once and refreshes both nursin
     const replay = env.api.executeQueuedOperation(first.operation, 'mock-token');
     assert.equal(replay.success, true, replay.error);
     assert.equal(replay.duplicate, true);
-    assert.deepEqual(businessWrites(env), [{ name: '哺乳群編成', row: 2, column: 1, height: 2, width: 9 }]);
+    assert.equal(env.sheets['哺乳群編成'].rows[0][9], '里子移動ID');
+    assert.deepEqual(businessWrites(env), [{ name: '哺乳群編成', row: 2, column: 1, height: 2, width: 10 }]);
     const suffix = memo ? '　' + memo : '';
     const saved = env.sheets['哺乳群編成'].rows.slice(1).map(([sow, birth, date, ...fields]) =>
       [sow, env.api.toDateString(birth), env.api.toDateString(date), ...fields]);
     assert.deepEqual(saved, [
-      ['71', '2026-12-01', '2026-12-11', '里子出', 2, '', '', '', '移動先：1003（No.22）' + suffix],
-      ['22', '2026-12-03', '2026-12-11', '里子入', 2, '', '', '', '移動元：1002（No.71）' + suffix]
+      ['71', '2026-12-01', '2026-12-11', '里子出', 2, '', '', '', '移動先：1003（No.22）' + suffix, first.operation.id],
+      ['22', '2026-12-03', '2026-12-11', '里子入', 2, '', '', '', '移動元：1002（No.71）' + suffix, first.operation.id]
     ]);
+    for (const row of nursing()) assert.equal(row.events[0].transferId, first.operation.id);
     assert.deepEqual(plain(nursing().map(row => [row.sowNo, row.currentCount, row.fosterOut, row.fosterIn])),
       [['71', 8, 2, 0], ['22', 9, 0, 2]]);
   }
@@ -346,6 +348,255 @@ test('ambiguous or stale current-status and source locations block both entries'
   const changed = indexedFosterFixture();
   changed.sheets['母豚現在状況'].rows.find(row => String(row[0]) === '71')[1] = '1011';
   expectTransferBlocked(changed, transfer(), 'donor moved in the current-status index');
+});
+
+function savedTransfer({ legacy = false } = {}) {
+  const env = fosterFixture();
+  env.sheets['繁殖管理'].rows.push([day('2026-12-03'), 33, 1011, '', '']);
+  env.sheets['分娩'].rows.push([33, day('2026-12-04'), 6, 1]);
+  const sheet = env.sheets['哺乳群編成'];
+  const saved = env.send('recordFosterTransfer', transfer());
+  assert.equal(saved.result.success, true, saved.result.error);
+  if (legacy) sheet.rows.forEach(row => row.splice(9));
+  env.writes.length = 0;
+  return { env, sheet, id: legacy ? '' : saved.operation.id };
+}
+
+const redirected = () => ['71', '2026-12-01', '1002', '33', '2026-12-04', '1011', '2026-12-09', 3, '移動先訂正'];
+const balances = env => Object.fromEntries(env.api.getInitialDataCached('mock-token').nursingList.map(item => [item.sowNo, item.currentCount]));
+const pairWrite = (row = 2, width = 10) => ({ name: '哺乳群編成', row, column: 1, height: 2, width });
+
+function blockedChange(env, args, reason) {
+  const before = plain(env.sheets['哺乳群編成'].rows), writes = businessWrites(env).length;
+  const { result } = env.send('changeFosterTransfer', args);
+  assert.equal(result.success, false, reason);
+  assert.equal(result.errorKind, 'permanent', reason + ' / ' + result.error);
+  assert.equal(result.retryable, false, reason);
+  assert.deepEqual(plain(env.sheets['哺乳群編成'].rows), before, reason);
+  assert.equal(businessWrites(env).length, writes, reason);
+}
+
+test('a paired edit replaces count, date, memo and version together; deletion restores both balances exactly once', () => {
+  const { env, sheet, id } = savedTransfer();
+  sheet.rows[1][10] = 'unchanged';
+  sheet.rows[2][10] = '=ROW()';
+  sheet.rows.push(['unrelated', day('2026-11-01'), day('2026-11-10'), '死亡', 1]);
+  const unrelated = plain(sheet.rows[3]);
+  assert.deepEqual(balances(env), { 71: 8, 22: 9, 33: 5 });
+  const next = transfer(10, '変更済み');
+  next[6] = '2026-12-08';
+  const edit = env.send('changeFosterTransfer', [id, transfer(), next]);
+  assert.equal(edit.result.success, true, edit.result.error);
+  assert.equal(env.api.executeQueuedOperation(edit.operation, 'mock-token').duplicate, true);
+  assert.deepEqual(businessWrites(env), [pairWrite()]);
+  assert.deepEqual(balances(env), { 71: 0, 22: 17, 33: 5 });
+  const history = env.api.getInitialData('mock-token').nursingList.flatMap(s => s.events);
+  assert.deepEqual(plain(history.map(ev => [ev.kind, ev.date, ev.count, ev.memo, ev.transferId])), [
+    ['里子出', next[6], 10, '移動先：1003（No.22）　変更済み', edit.operation.id],
+    ['里子入', next[6], 10, '移動元：1002（No.71）　変更済み', edit.operation.id]
+  ]);
+  blockedChange(env, [id, transfer(), null], 'stale deletion from the other phone');
+  blockedChange(env, [id, next, null], 'stale version with current facts');
+  blockedChange(env, [edit.operation.id, transfer(), null], 'stale facts with current version');
+  const deletion = env.send('changeFosterTransfer', [edit.operation.id, next, null]);
+  assert.equal(deletion.result.success, true, deletion.result.error);
+  for (const op of [deletion.operation, edit.operation]) {
+    const replay = env.api.executeQueuedOperation(op, 'mock-token');
+    assert.equal(replay.success, true, replay.error);
+    assert.equal(replay.duplicate, true);
+  }
+  assert.deepEqual(businessWrites(env), [pairWrite(), pairWrite()]);
+  assert.deepEqual(balances(env), { 71: 10, 22: 7, 33: 5 });
+  assert.equal(env.api.getInitialData('mock-token').nursingList.flatMap(s => s.events).length, 0);
+  assert.deepEqual(sheet.rows.slice(1, 3).map(row => row[10]), ['unchanged', '=ROW()']);
+  assert.deepEqual(plain(sheet.rows[3]), unrelated);
+  blockedChange(env, [edit.operation.id, next, redirected()], 'deleted transfer cannot be revived by a stale edit');
+});
+
+test('redirecting a transfer removes it from the previous recipient and refreshes all three histories', () => {
+  for (const legacy of [false, true]) {
+    const { env, sheet, id } = savedTransfer({ legacy });
+    assert.deepEqual(balances(env), { 71: 8, 22: 9, 33: 5 });
+    const edit = env.send('changeFosterTransfer', [id, transfer(), redirected()]);
+    assert.equal(edit.result.success, true, edit.result.error);
+    assert.equal(sheet.rows[0][9], '里子移動ID');
+    assert.deepEqual(businessWrites(env).filter(w => w.row !== 1), [pairWrite()]);
+    assert.deepEqual(balances(env), { 71: 7, 22: 7, 33: 8 });
+    const bySow = Object.fromEntries(env.api.getInitialData('mock-token').nursingList.map(s => [s.sowNo, plain(s.events)]));
+    assert.deepEqual(bySow[22], []);
+    assert.equal(bySow[71][0].memo, '移動先：1011（No.33）　移動先訂正');
+    assert.equal(bySow[33][0].memo, '移動元：1002（No.71）　移動先訂正');
+    assert.equal(bySow[71][0].transferId, edit.operation.id);
+    assert.equal(bySow[33][0].transferId, edit.operation.id);
+    assert.equal(env.send('changeFosterTransfer', [edit.operation.id, redirected(), null]).result.success, true);
+    assert.deepEqual(balances(env), { 71: 10, 22: 7, 33: 5 });
+  }
+});
+
+test('a unique old pair without an ID can be deleted; the next creation upgrades an unused J column', () => {
+  const { env, sheet } = savedTransfer({ legacy: true });
+  const deleted = env.send('changeFosterTransfer', ['', transfer(), null]);
+  assert.equal(deleted.result.success, true, deleted.result.error);
+  assert.deepEqual(businessWrites(env), [pairWrite(2, 9)]);
+  assert.deepEqual(balances(env), { 71: 10, 22: 7, 33: 5 });
+  const created = env.send('recordFosterTransfer', transfer());
+  assert.equal(created.result.success, true, created.result.error);
+  assert.equal(sheet.rows[0][9], '里子移動ID');
+  assert.deepEqual(sheet.rows.slice(-2).map(r => r[9]), [created.operation.id, created.operation.id]);
+});
+
+test('identical same-day movements are distinguished by ID, including when targeting the later one', () => {
+  const { env, sheet } = savedTransfer();
+  const second = env.send('recordFosterTransfer', transfer());
+  assert.equal(second.result.success, true, second.result.error);
+  const first = plain(sheet.rows.slice(1, 3));
+  const edit = env.send('changeFosterTransfer', [second.operation.id, transfer(), transfer(1)]);
+  assert.equal(edit.result.success, true, edit.result.error);
+  assert.deepEqual(plain(sheet.rows.slice(1, 3)), first);
+  assert.deepEqual(sheet.rows.slice(3).map(r => [r[4], r[9]]), [[1, edit.operation.id], [1, edit.operation.id]]);
+  assert.deepEqual(balances(env), { 71: 7, 22: 10, 33: 5 });
+  blockedChange(env, ['', transfer(), null], 'blank ID cannot select a versioned transfer');
+});
+
+test('an interruption just after replacing or clearing both rows never causes a second write on retry', () => {
+  for (const next of [redirected(), null]) {
+    const { env, sheet, id } = savedTransfer();
+    const getRange = sheet.getRange;
+    sheet.getRange = function(...args) {
+      const range = getRange.apply(this, args);
+      if (args[0] === 2 && args[2] === 2) {
+        const save = range.setValues;
+        range.setValues = values => { save(values); throw new Error('lost response'); };
+      }
+      return range;
+    };
+    const first = env.send('changeFosterTransfer', [id, transfer(), next]);
+    const replay = env.api.executeQueuedOperation(first.operation, 'mock-token');
+    for (const result of [first.result, replay]) assert.equal(result.code, 'OPERATION_OUTCOME_UNKNOWN');
+    assert.equal(replay.duplicate, true);
+    assert.deepEqual(businessWrites(env), [pairWrite()]);
+    assert.deepEqual(balances(env), next ? { 71: 7, 22: 7, 33: 8 } : { 71: 10, 22: 7, 33: 5 });
+  }
+});
+
+test('partial, separated, duplicate, altered and formula-backed pairs cannot be silently replaced or deleted', () => {
+  for (const legacy of [false, true]) {
+    for (const [why, mutate] of [
+      ['only inbound', s => s.rows.splice(1, 1)],
+      ['only outbound', s => s.rows.pop()],
+      ['separated pair', s => s.rows.splice(2, 0, ['other', '', '', '死亡', 1])],
+      ['duplicated pair', s => s.rows.push(...s.rows.slice(1).map(r => r.slice()))],
+      ['different ID on one side', s => { s.rows[1][9] = 'different-id'; }],
+      ['changed quantity', s => { s.rows[2][4] = 3; }],
+      ['changed memo', s => { s.rows[1][8] += '　追記'; }],
+      ['unrelated cell', s => { s.rows[2][5] = '大'; }],
+      ['formula', s => { s.formulas['2:5'] = '=1+1'; }],
+      ['empty formula', s => { s.formulas['3:6'] = '=""'; }]
+    ]) {
+      const { env, sheet, id } = savedTransfer({ legacy });
+      mutate(sheet);
+      for (const next of [null, redirected()]) blockedChange(env, [id, transfer(), next], why);
+    }
+  }
+});
+
+test('reject a conflicting J header, unrelated data or formula in an old sheet before migration', () => {
+  for (const mutate of [
+    s => { s.rows[0][9] = '追加メモ'; },
+    s => { s.rows.push(['other', '', '', '死亡', 1, '', '', '', '', 'do not overwrite']); },
+    s => { s.rows[2][9] = ''; s.formulas['3:10'] = '=""'; }
+  ]) {
+    const { env, sheet } = savedTransfer({ legacy: true });
+    mutate(sheet);
+    blockedChange(env, ['', transfer(), redirected()], 'J is in use');
+    expectTransferBlocked(env, transfer(1), 'J is in use');
+  }
+});
+
+test('a change cannot switch the donor or accept invalid arguments, dates, pens or counts', () => {
+  const { env, id } = savedTransfer();
+  const swappedSource = ['33', '2026-12-04', '1011', ...transfer().slice(3)];
+  for (const args of [
+    [id, transfer()], [null, transfer(), null], [id, null, null], [id, transfer(), {}],
+    [id, transfer().slice(0, 8), null], [id, transfer(), transfer().slice(0, 8)], [id, transfer(), swappedSource]
+  ]) blockedChange(env, args, JSON.stringify(args));
+  for (const [column, value] of [[6, '2026-02-30'], [6, '2026-12-02'], [6, '2026-12-12'], [5, '1011'],
+    [5, '1002'], [7, 0], [7, 1.5], [7, '2'], [7, 11], [8, {}]]) {
+    const next = transfer();
+    next[column] = value;
+    blockedChange(env, [id, transfer(), next], JSON.stringify(next));
+  }
+});
+
+test('the old recipient cannot lose piglets that it no longer has; validate the net difference only', () => {
+  const { env, id } = savedTransfer();
+  env.sheets['ほ育事故'].rows.push([22, day('2026-12-11'), 9]);
+  assert.deepEqual(balances(env), { 71: 8, 22: 0, 33: 5 });
+  for (const next of [transfer(1), redirected(), null]) blockedChange(env, [id, transfer(), next], 'would leave a negative balance');
+  const increase = env.send('changeFosterTransfer', [id, transfer(), transfer(3)]);
+  assert.equal(increase.result.success, true, increase.result.error);
+  assert.deepEqual(balances(env), { 71: 7, 22: 1, 33: 5 });
+});
+
+test('a donor correction honors the group baseline and subtracts a mirrored death exactly once', () => {
+  const { env, id } = savedTransfer();
+  const loss = env.send('recordNursingEvent', ['71', '2026-12-01', '2026-12-06', '死亡', 2, '圧死', '', '']);
+  assert.equal(loss.result.success, true, loss.result.error);
+  const group = env.send('recordNursingGroup', ['71', '2026-12-01', '2026-12-08', 6, '中', '']);
+  assert.equal(group.result.success, true, group.result.error);
+  assert.deepEqual(balances(env), { 71: 2, 22: 9, 33: 5 });
+  blockedChange(env, [id, transfer(), transfer(5)], '6 in group minus 2 deaths permits at most 4');
+  const edit = env.send('changeFosterTransfer', [id, transfer(), transfer(4)]);
+  assert.equal(edit.result.success, true, edit.result.error);
+  assert.deepEqual(balances(env), { 71: 0, 22: 11, 33: 5 });
+  const deletion = env.send('changeFosterTransfer', [edit.operation.id, transfer(4), null]);
+  assert.equal(deletion.result.success, true, deletion.result.error);
+  assert.deepEqual(balances(env), { 71: 4, 22: 7, 33: 5 });
+});
+
+test('moving an intake date after a loss cannot produce a negative historical balance even if the final total is unchanged', () => {
+  const { env, id } = savedTransfer();
+  const prior = transfer();
+  prior[6] = '2026-12-08';
+  const edit = env.send('changeFosterTransfer', [id, transfer(), prior]);
+  assert.equal(edit.result.success, true, edit.result.error);
+  env.sheets['ほ育事故'].rows.push([22, day('2026-12-10'), 8]);
+  blockedChange(env, [edit.operation.id, prior, transfer()], 'loss predates corrected intake');
+  assert.deepEqual(balances(env), { 71: 8, 22: 1, 33: 5 });
+});
+
+test('stale queued corrections recheck the donor, old recipient and replacement sow after weaning or a new birth', () => {
+  for (const sow of [71, 22, 33]) {
+    for (const changedSheet of ['離乳', '分娩']) {
+      const { env, id } = savedTransfer();
+      env.sheets[changedSheet].rows.push([sow, day('2026-12-10'), 7, 0]);
+      blockedChange(env, [id, transfer(), redirected()], changedSheet + ' ' + sow);
+      if (sow !== 33) blockedChange(env, [id, transfer(), null], changedSheet + ' ' + sow);
+    }
+  }
+});
+
+test('a full nursing window still needs two range reads, limits ordinary events and keeps older transfer links', () => {
+  const { env, sheet, id } = savedTransfer();
+  // Simulate unrelated older rows before the active records. Count actual reads, not elapsed time.
+  const older = Array.from({ length: 1000 }, (_, i) => ['inactive' + i, day('2025-12-01'), day('2025-12-07'), '死亡', 1]);
+  sheet.rows.splice(1, 0, ...older);
+  for (let i = 0; i < 14; i++) sheet.rows.push(['71', day('2026-12-01'), day('2026-12-11'), '里子入', 1]);
+  sheet.rows[1 + older.length][2] = sheet.rows[2 + older.length][2] = day('2026-12-09');
+  const getRange = sheet.getRange, reads = [];
+  sheet.getRange = function(...args) {
+    const range = getRange.apply(this, args);
+    for (const key of ['getValues', 'getFormulas']) {
+      const read = range[key];
+      range[key] = () => { reads.push([key, args[2]]); return read.call(range); };
+    }
+    return range;
+  };
+  const list = env.api.getInitialData('mock-token').nursingList;
+  assert.deepEqual(reads, [['getValues', 1], ['getValues', 1000]]);
+  assert.equal(list.find(s => s.sowNo === '71').events.length, 13);
+  for (const sowNo of ['71', '22']) assert.equal(list.find(s => s.sowNo === sowNo).events.filter(e => e.transferId === id).length, 1);
+  assert.deepEqual(businessWrites(env), []);
 });
 
 function screen() {

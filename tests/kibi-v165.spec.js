@@ -290,12 +290,16 @@ test('種付チェック後の廃用で計画と哺乳対象から消え、圏�
   } finally { await context.close(); }
 });
 
-test('スマホの哺乳は3操作のみで、里子出・入のどちらからでも1操作で双方を圏外保存できる', async ({ browser }) => {
+function pairedSnapshot() {
   const data = structuredClone(snapshot);
   data.locationList.push({ sowNo: '905', penNo: '1011', area: '分娩舎', latestMoveDate: '2026-12-01', status: '', info: '哺乳中' });
   data.nursingList.push({ ...data.nursingList[0], sowNo: '905', penNo: '1011', farrowDate: '2026-12-03',
     ageDays: 8, totalBorn: 9, liveBorn: 8, currentCount: 8, events: [] });
-  const { context, page } = await openOffline(browser, 'allow', data);
+  return data;
+}
+
+test('スマホの哺乳は3操作のみで、里子出・入のどちらからでも1操作で双方を圏外保存できる', async ({ browser }) => {
+  const { context, page } = await openOffline(browser, 'allow', pairedSnapshot());
   try {
     await page.setViewportSize({ width: 320, height: 640 });
     await page.locator('[data-page="location"]').click();
@@ -383,12 +387,141 @@ test('スマホの哺乳は3操作のみで、里子出・入のどちらから�
       const [from, , fromPen, to, , toPen, date, count, memo] = op.args;
       const note = memo ? '　' + memo : '';
       expect(saved.nursing.find(s => s.sowNo === from).events).toContainEqual(expect.objectContaining({
-        kind: '里子出', date, count, memo: '移動先：' + toPen + '（No.' + to + '）' + note
+        kind: '里子出', date, count, memo: '移動先：' + toPen + '（No.' + to + '）' + note, transferId: op.id
       }));
       expect(saved.nursing.find(s => s.sowNo === to).events).toContainEqual(expect.objectContaining({
-        kind: '里子入', date, count, memo: '移動元：' + fromPen + '（No.' + from + '）' + note
+        kind: '里子入', date, count, memo: '移動元：' + fromPen + '（No.' + from + '）' + note, transferId: op.id
       }));
     }
+  } finally { await context.close(); }
+});
+
+test('里子入の履歴で移動先・頭数・日付を直し、圏外再起動後に里子出の履歴から両方を削除できる', async ({ browser }) => {
+  const data = pairedSnapshot();
+  data.penList.push({ penNo: '1004', area: '分娩舎' });
+  data.locationList.push({ ...data.locationList.at(-1), sowNo: '906', penNo: '1004' });
+  data.nursingList.push({ ...data.nursingList.at(-1), sowNo: '906', penNo: '1004', totalBorn: 7, liveBorn: 6, currentCount: 6, events: [] });
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await showNursing(page);
+    const [from, oldTo, newTo] = ['902', '905', '906'].map(no => nursingCard(page, no));
+    const modal = page.locator('#nursing-foster-modal');
+    const pen = no => modal.locator('#nf-pen-chips [data-pen="' + no + '"]');
+    const count = n => modal.locator('#nf-count-chips [data-count="' + n + '"]');
+    const preview = modal.locator('#nf-preview');
+    const submit = modal.locator('#nf-submit');
+    const submitAndConfirm = async accept => {
+      const prompt = page.waitForEvent('dialog').then(async dialog => {
+        if (accept) await dialog.accept(); else await dialog.dismiss();
+        return dialog;
+      });
+      const [dialog] = await Promise.all([prompt, submit.click()]);
+      expect(dialog.type()).toBe('confirm');
+      expect(dialog.message()).toMatch(/902[\s\S]*906/);
+    };
+    const initial = ['902', '2026-12-01', '1002', '905', '2026-12-03', '1011', recordDate, 2, '最初'];
+    const corrected = ['902', '2026-12-01', '1002', '906', '2026-12-03', '1004', '2026-12-10', 3, '移動先訂正'];
+    await from.locator('.n-btn-foster').click();
+    await pen(1011).click();
+    await count(2).click();
+    await modal.locator('#nf-date').fill(recordDate);
+    await modal.locator('#nf-memo').fill('最初');
+    await submit.click();
+    await expectDurableCount(page, 1);
+    const original = await durableState(page);
+    expect(original.queue[0].args).toEqual(initial);
+
+    await oldTo.locator('.nursing-event-edit').click();
+    await expect(pen(1011)).toHaveAttribute('aria-pressed', 'true');
+    await expect(modal.locator('#nf-count')).toHaveValue('2');
+    await expect(modal.locator('#nf-date')).toHaveValue(recordDate);
+    await expect(modal.locator('#nf-memo')).toHaveValue('最初');
+    await expect(submit).toBeDisabled();
+    // The original two piglets are available again when correcting the transfer.
+    await expect(count(12)).toBeEnabled();
+    await pen(1004).click();
+    await count(3).click();
+    await modal.locator('#nf-date').fill(corrected[6]);
+    await modal.locator('#nf-memo').fill(corrected[8]);
+    for (const text of ['902', '905', '906', /10\s*頭?\s*→\s*9/, /10\s*頭?\s*→\s*8/, /6\s*頭?\s*→\s*9/]) {
+      await expect(preview).toContainText(text);
+    }
+    expect(await modal.locator('.modal-content').evaluate(m => m.scrollWidth <= m.clientWidth)).toBe(true);
+    await submitAndConfirm(false);
+    await expect(modal).toBeVisible();
+    await expectDurableCount(page, 1);
+    expect((await durableState(page)).nursing).toEqual(original.nursing);
+    await submitAndConfirm(true);
+    await expectDurableCount(page, 2);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await showNursing(page);
+    await expectDurableCount(page, 2);
+    const edited = await durableState(page);
+    const [create, change] = edited.queue;
+    expect(change.type).toBe('changeFosterTransfer');
+    expect(change.args).toEqual([create.id, initial, corrected]);
+    await expect(from.locator('.ns-now')).toHaveText('9頭');
+    await expect(oldTo.locator('.ns-now')).toHaveText('8頭');
+    await expect(newTo.locator('.ns-now')).toHaveText('9頭');
+    await expect(oldTo.locator('.nursing-event-edit')).toHaveCount(0);
+    for (const [sow, kind, memo] of [['902', '里子出', '移動先：1004（No.906）'], ['906', '里子入', '移動元：1002（No.902）']]) {
+      expect(edited.nursing.find(row => row.sowNo === sow).events).toEqual([expect.objectContaining({
+        transferId: change.id, kind, date: corrected[6], count: 3, memo: memo + '　移動先訂正'
+      })]);
+    }
+
+    await from.locator('.nursing-event-edit').click();
+    await modal.locator('#nf-delete').click();
+    await expect(modal.locator('#nf-pen-chips')).toBeHidden();
+    await expect(modal.locator('#nf-date')).toBeHidden();
+    for (const text of ['902', '906', /9\s*頭?\s*→\s*12/, /9\s*頭?\s*→\s*6/]) await expect(preview).toContainText(text);
+    await submitAndConfirm(false);
+    await expectDurableCount(page, 2);
+    expect((await durableState(page)).nursing).toEqual(edited.nursing);
+    await submitAndConfirm(true);
+    await expectDurableCount(page, 3);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await showNursing(page);
+    await expectDurableCount(page, 3);
+    const deleted = await durableState(page);
+    expect(deleted.queue[2].type).toBe('changeFosterTransfer');
+    expect(deleted.queue[2].args).toEqual([change.id, corrected, null]);
+    for (const op of deleted.queue) expect(deleted.backgroundQueue.find(row => row.id === op.id)?.args).toEqual(op.args);
+    for (const sow of deleted.nursing) {
+      expect(sow).toMatchObject({ fosterIn: 0, fosterOut: 0, currentCount: sow.liveBorn, events: [] });
+    }
+    await expect(page.locator('#nursing-list .nursing-event-edit')).toHaveCount(0);
+  } finally { await context.close(); }
+});
+
+test('以前の里子履歴は展開時だけ描画し、相手側が折りたたまれたままでも旧版の一対を照合できる', async ({ browser }) => {
+  const data = pairedSnapshot();
+  for (const sow of data.nursingList) {
+    const outgoing = sow.sowNo === '902';
+    sow.events = Array.from({ length: 4 }, () => ({ date: recordDate, kind: '死亡', count: 1, memo: '' }));
+    sow.events.push({ date: '2026-12-10', kind: outgoing ? '里子出' : '里子入', count: 2,
+      memo: outgoing ? '移動先：1011（No.905）　旧記録' : '移動元：1002（No.902）　旧記録' });
+    sow.deaths = 4;
+    sow[outgoing ? 'fosterOut' : 'fosterIn'] = 2;
+    sow.currentCount = sow.liveBorn - 4 + (outgoing ? -2 : 2);
+  }
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    await showNursing(page);
+    const origin = nursingCard(page, '902');
+    const peer = nursingCard(page, '905');
+    await expect(page.locator('#nursing-list .nursing-event-edit')).toHaveCount(0);
+    await origin.locator('.nursing-events summary').click();
+    await expect(origin.locator('.nursing-event-edit')).toContainText('旧記録');
+    await expect(peer.locator('.nursing-event-edit')).toHaveCount(0);
+    await origin.locator('.nursing-event-edit').click();
+    await expect(page.locator('#nf-memo')).toHaveValue('旧記録');
+    await expect(page.locator('#nf-count')).toHaveValue('2');
+    await page.locator('#nursing-foster-modal .modal-close').click();
+    const saved = await durableState(page);
+    expect(saved.queue).toHaveLength(0);
+    expect(saved.nursing).toEqual(data.nursingList);
   } finally { await context.close(); }
 });
 
