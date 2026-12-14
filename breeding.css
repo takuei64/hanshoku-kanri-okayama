@@ -806,22 +806,43 @@ body {
 .choice-chips button.selected {
   border-color: var(--primary); background: #e8f0fe; color: var(--primary);
 }
-#nursing-foster-modal .modal-content { max-width: 520px; max-height: 94vh; }
-#nursing-foster-modal .modal-title { font-size: 17px; padding: 0 28px; }
+#nursing-foster-modal .modal-content { max-width: 520px; max-height: 94vh; max-height: 94dvh; padding-top: 16px; }
+#nursing-foster-modal .modal-title { font-size: 17px; padding: 0 26px; margin-bottom: 10px; }
+#nursing-foster-modal .modal-close { top: 2px; right: 4px; }
 #nursing-foster-modal .form-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-#nursing-foster-modal .form-group, #nf-date { min-width: 0; }
-#nf-date { padding-inline: 6px; }
-#nf-pen-chips {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px;
+#nursing-foster-modal .form-group { min-width: 0; margin-bottom: 10px; }
+#nf-date { min-width: 0; padding-inline: 6px; }
+.nf-note { font-size: 13px; color: #582076; margin: 8px 0 10px; line-height: 1.4; }
+.nf-count-field { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.nf-count-field label { margin: 0 auto 0 0; }
+#nf-count { width: 75px; text-align: center; padding: 7px 4px; }
+#nf-pen-chips, #nf-count-chips {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px;
 }
-#nf-pen-chips button {
+#nf-pen-chips button, #nf-count-chips button {
   min-height: 44px; padding: 6px 0; border-width: 1px; font-variant-numeric: tabular-nums;
 }
-#nf-pen-chips button[aria-pressed="true"] { border-color: #7b1fa2; background: #7b1fa2; color: #fff; }
-#nf-pen-chips button:disabled { color: #80868b; background: #f1f3f4; cursor: default; }
+#nf-pen-chips button:enabled { color: #68158a; border-color: #9b54b8; background: #faf3fd; }
+#nursing-foster-modal button[aria-pressed="true"], #nf-submit { border-color: #7b1fa2; background: #7b1fa2; color: #fff; }
+#nf-pen-chips button:disabled, #nf-count:disabled { color: #80868b; background: #f1f3f4; cursor: default; }
+#nf-preview { padding: 9px 10px; margin-bottom: 10px; border-radius: 8px; background: #f7f2fa; font-size: 14px; line-height: 1.6; }
+#nf-preview div { display: flex; justify-content: space-between; gap: 4px; }
+#nf-preview strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#nf-preview .nf-warning { color: #a12919; }
+#nf-submit:disabled { background: #e7e4e9; color: #6f6873; cursor: default; }
 @media (max-width: 359px) {
-  #nf-pen-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #nf-pen-chips, #nf-count-chips { gap: 4px; }
+  #nf-pen-chips button { font-size: 13px; }
   #nursing-foster-modal .modal-title { font-size: 16px; }
+  #nf-preview, #nf-type-chips button { font-size: 13px; }
+}
+@media (max-height: 670px) {
+  #nursing-foster-modal .form-group, #nf-preview { margin-bottom: 6px; }
+  .nf-note { margin: 5px 0; }
+  #nf-preview { padding-block: 6px; }
+}
+@media (max-width: 319px) {
+  #nf-pen-chips, #nf-count-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .modal-note {
   font-size: 12px; color: var(--text-sub); background: #f8f9fa;
