@@ -147,6 +147,7 @@ function validateQueuedOperation_(operation) {
     deleteMatingPlan: 2,
     recordNursingGroup: 6,
     recordNursingEvent: 8,
+    recordFosterTransfer: 9,
     recordNursingWeaning: [5, 6],
     upsertSowMaster: 4,
     batchUpsertSowMaster: 1
@@ -165,6 +166,7 @@ function validateQueuedOperation_(operation) {
     deletePenTask: [2], deleteBreedingRecord: [1], deleteMatingRecord: [1], deleteFarrowingRecord: [1], deleteWeaningRecord: [1],
     updateMatingRecord: [1, 2], updateFarrowingRecord: [1, 4], updateWeaningRecord: [1, 4], updateBTRecord: [1, 3],
     recordMatingPlan: [2], deleteMatingPlan: [1], recordNursingGroup: [1, 2],
+    recordFosterTransfer: [1, 4, 6],
     recordNursingEvent: [1, 2], recordNursingWeaning: operation.args.length === 6 ? [1, 5] : [1], upsertSowMaster: operation.args[1] ? [1] : []
   };
   for (var i = 0; i < dateColumns[type].length; i++) {
@@ -184,6 +186,16 @@ function validateQueuedOperation_(operation) {
   }
   if (type === 'recordMovement' && !String(operation.args[1] || '').trim()) return '移動先PENを確認してください';
   if (type === 'recordStatusChange' && !String(operation.args[1] || '').trim()) return '状態を確認してください';
+  if (type === 'recordFosterTransfer') {
+    var transfer = operation.args;
+    for (var t = 0; t < transfer.length; t++) {
+      if (t !== 7 && typeof transfer[t] !== 'string') return '里子の送信項目が不正です';
+    }
+    if (!transfer[3].trim() || transfer[0].trim() === transfer[3].trim()) return '移動元と移動先の母豚Noを確認してください';
+    var fosterPen = /^10(?:0[1-9]|1[01])$/;
+    if (!fosterPen.test(transfer[2]) || !fosterPen.test(transfer[5]) || transfer[2] === transfer[5]) return '移動元と移動先は1001～1011の異なるペンを指定してください';
+    if (!Number.isSafeInteger(transfer[7]) || transfer[7] < 1) return '里子頭数は1以上の整数で入力してください';
+  }
   if (type === 'recordFarrowing' || type === 'recordWeaning' || type === 'recordNursingAccident') {
     var count = Number(operation.args[2]);
     var minimum = type === 'recordWeaning' ? 0 : 1;
@@ -217,6 +229,7 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
   var requiredSheets = {
     recordMovement: ['繁殖管理', 'ペンマスタ'], recordBTValue: ['繁殖管理'], recordStatusChange: ['繁殖管理'],
     recordMating: ['種付', '繁殖管理'], recordFarrowing: ['分娩'], recordWeaning: ['離乳', '繁殖管理', 'ペンマスタ'],
+    recordFosterTransfer: ['繁殖管理', 'ペンマスタ', '種付', '分娩', '離乳', 'ほ育事故'],
     deleteBreedingRecord: ['繁殖管理'], deleteMatingRecord: ['種付'], deleteFarrowingRecord: ['分娩'], deleteWeaningRecord: ['離乳'],
     updateMatingRecord: ['種付'], updateFarrowingRecord: ['分娩'], updateWeaningRecord: ['離乳'], updateBTRecord: ['繁殖管理']
   }[type] || [];
@@ -251,6 +264,8 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
       return recordNursingGroup(args[0], args[1], args[2], args[3], args[4], args[5], authToken);
     case 'recordNursingEvent':
       return recordNursingEvent(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], authToken);
+    case 'recordFosterTransfer':
+      return recordFosterTransfer_(ss, args);
     case 'recordMatingPlan':
       return recordMatingPlan(args[0], args[1], args[2], args[3], authToken);
     case 'deleteMatingPlan':
