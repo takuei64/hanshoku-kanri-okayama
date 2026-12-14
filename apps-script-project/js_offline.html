@@ -92,6 +92,8 @@ var OfflineSync = {
     if (!this.storageAvailable) { App.toast('端末保存を確認できません。入力内容を保持して管理者へ連絡してください'); return null; }
     var latestTime = this.queue.reduce(function(t, item) { return Math.max(t, Date.parse(item.createdAt) || 0); }, 0);
     var before = App.prepareLocalMutation ? App.prepareLocalMutation() : null;
+    // 別タブの入力を取り込んだ後、保存する直前に里子の両方の母豚を再確認する。
+    if (handlers && handlers.validateLocal && !handlers.validateLocal()) return null;
     var op = {id:this.createId(), type:type, args:args || [], createdAt:new Date(Math.max(Date.now(), latestTime + 1)).toISOString(), attempts:0, nextAttemptAt:0, state:'pending', error:'', errorKind:''};
     if (type === 'recordMating' && meta) {
       ['semenCollectionDate', 'semenAgeDays', 'semenMaker'].forEach(function(key) {
@@ -297,6 +299,7 @@ var OfflineSync = {
   },
   errorText: function(e) { return e && (e.message || String(e)) || '通信エラー'; },
   describeOperation: function(op) {
+    if (op.type === 'recordFosterTransfer' && op.args) return '里子移動 No.' + op.args[0] + ' → No.' + op.args[3] + '（' + op.args[7] + '頭）';
     if (op.type === 'batchUpsertSowMaster') return '母豚マスター一括登録';
     var newLabels = {saveSemenMakers:'精液メーカー設定',recordMatingPlan:'種付予定',deleteMatingPlan:'種付予定取消',recordNursingGroup:'哺乳群編成',recordNursingEvent:'哺乳記録',recordNursingWeaning:'哺乳終了・離乳',upsertSowMaster:'母豚マスター'};
     if (newLabels[op.type]) return newLabels[op.type] + (op.type === 'saveSemenMakers' ? '' : ' No.' + String((op.args || [])[0] || ''));

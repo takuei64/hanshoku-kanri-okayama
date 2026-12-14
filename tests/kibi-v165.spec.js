@@ -40,7 +40,7 @@ const snapshot = {
   sowCards: { '903': { info: { sowNo: '903', earTag: '' }, currentPen: '2', timeline: [] } }
 };
 
-async function openOffline(browser, serviceWorkers = 'allow') {
+async function openOffline(browser, serviceWorkers = 'allow', initialData = snapshot) {
   const context = await browser.newContext({ serviceWorkers });
   await context.addInitScript(({ namespace, snapshot }) => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
@@ -48,7 +48,7 @@ async function openOffline(browser, serviceWorkers = 'allow') {
     localStorage.setItem(namespace + ':auth-token', 'fixture-token');
     localStorage.setItem(namespace + ':data-snapshot', JSON.stringify(snapshot));
     localStorage.setItem(namespace + ':kibi-fixture-seeded', '1');
-  }, { namespace, snapshot });
+  }, { namespace, snapshot: initialData });
   // The test server rewrites the backend URL, and this additional boundary blocks
   // every non-local request even if an asset accidentally contains a live URL.
   await context.route('**/*', route => {
@@ -85,10 +85,15 @@ async function expectDurableCount(page, count) {
   await expect(page.locator('#sync-status')).toHaveText('通信待ち ' + count);
 }
 
+function nursingCard(page, sowNo) {
+  // Both cards can show the other sow's number in a transfer memo.
+  return page.locator('#nursing-list .nursing-card').filter({ has: page.locator('.sow-no', { hasText: 'No.' + sowNo }) });
+}
+
 async function showNursing(page) {
   await page.locator('[data-page="farrowing"]').click();
   await page.locator('#farrow-subtab-nursing').click();
-  await expect(page.locator('#nursing-list .nursing-card')).toContainText('No.902');
+  await expect(nursingCard(page, '902')).toBeVisible();
 }
 
 test('連携元で管理する母豚情報は編集先を案内し、再起動後も新しい保存待ちを作らず既存記録を保つ', async ({ browser }) => {
@@ -285,8 +290,12 @@ test('種付チェック後の廃用で計画と哺乳対象から消え、圏�
   } finally { await context.close(); }
 });
 
-test('スマホの哺乳は3操作のみで里子の相手ペンとメモを圏外でも保存できる', async ({ browser }) => {
-  const { context, page } = await openOffline(browser);
+test('スマホの哺乳は3操作のみで、里子出・入のどちらからでも1操作で双方を圏外保存できる', async ({ browser }) => {
+  const data = structuredClone(snapshot);
+  data.locationList.push({ sowNo: '905', penNo: '1011', area: '分娩舎', latestMoveDate: '2026-12-01', status: '', info: '哺乳中' });
+  data.nursingList.push({ ...data.nursingList[0], sowNo: '905', penNo: '1011', farrowDate: '2026-12-03',
+    ageDays: 8, totalBorn: 9, liveBorn: 8, currentCount: 8, events: [] });
+  const { context, page } = await openOffline(browser, 'allow', data);
   try {
     await page.setViewportSize({ width: 320, height: 640 });
     await page.locator('[data-page="location"]').click();
@@ -297,7 +306,9 @@ test('スマホの哺乳は3操作のみで里子の相手ペンとメモを圏�
     await menu.getByRole('button', { name: 'キャンセル' }).click();
 
     await showNursing(page);
-    const actions = page.locator('#nursing-list .nursing-actions').getByRole('button');
+    const origin = nursingCard(page, '902');
+    const peer = nursingCard(page, '905');
+    const actions = origin.locator('.nursing-actions').getByRole('button');
     await expect(actions).toHaveText(['里子', '死亡', '離乳']);
     const rects = await actions.evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
     for (const rect of rects) {
@@ -307,60 +318,81 @@ test('スマホの哺乳は3操作のみで里子の相手ペンとメモを圏�
       expect(rect.left).toBeGreaterThanOrEqual(0);
       expect(rect.right).toBeLessThanOrEqual(320);
     }
-    const foster = page.locator('#nursing-list .n-btn-foster');
+    const foster = origin.locator('.n-btn-foster');
     await foster.click();
-    const pens = page.locator('#nf-pen-chips button');
+    const pens = page.locator('#nf-pen-chips button[data-pen]');
     const selected = page.locator('#nf-pen-chips [aria-pressed="true"]');
     const pen = no => page.locator('#nf-pen-chips [data-pen="' + no + '"]');
-    await expect(page.locator('#nf-pen-label')).toContainText('移動元');
-    await expect(pens).toHaveText(Array.from({ length: 11 }, (_, i) => String(1001 + i)));
-    await expect(pen(1002)).toBeDisabled();
+    const counts = page.locator('#nf-count-chips button[data-count]');
+    const submit = page.locator('#nursing-foster-modal .submit-btn');
+    await page.locator('#nf-date').fill(recordDate);
+    await expect(page.locator('#nf-pen-label')).toContainText('移動先ペン');
+    await expect(submit).toBeDisabled();
+    expect(await pens.evaluateAll(buttons => buttons.map(b => b.dataset.pen))).toEqual(Array.from({ length: 11 }, (_, i) => String(1001 + i)));
+    for (const no of [1001, 1002, 1004]) await expect(pen(no)).toBeDisabled();
+    await expect(pen(1011)).toBeEnabled();
     expect(await pens.evaluateAll(buttons => buttons.every(button => {
       const rect = button.getBoundingClientRect();
       return rect.left >= 0 && rect.right <= window.innerWidth && rect.width > 0;
     }))).toBe(true);
-    await page.locator('#nf-memo').fill('小さい子');
-    await pen(1001).click();
-    await expect(selected).toHaveText('1001');
-    await pen(1001).click();
-    await expect(selected).toHaveCount(0);
     await pen(1011).click();
-    await page.locator('#nf-type-chips [data-val="里子出"]').click();
-    await expect(page.locator('#nf-pen-label')).toContainText('移動先');
-    await expect(selected).toHaveCount(0);
-    await pen(1003).click();
-    await pen(1004).click();
-    await expect(selected).toHaveText('1004');
-    await expect(page.locator('#nf-memo')).toHaveValue('小さい子');
-    await page.locator('#nf-date').fill(recordDate);
-    await page.locator('#nf-count').fill('1');
-    await page.locator('#nursing-foster-modal .submit-btn').click();
+    await expect(selected).toHaveAttribute('data-pen', '1011');
+    expect(await counts.evaluateAll(buttons => buttons.map(b => Number(b.dataset.count)))).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    await page.locator('#nf-count').fill('13');
+    await expect(submit).toBeDisabled();
+    await page.locator('#nf-count-chips [data-count="2"]').click();
+    await expect(page.locator('#nf-count')).toHaveValue('2');
+    await expect(submit).toBeEnabled();
+    for (const text of ['902', '905', /12\s*頭?\s*→\s*10/, /8\s*頭?\s*→\s*10/]) {
+      await expect(page.locator('#nf-preview')).toContainText(text);
+    }
+    await page.locator('#nf-memo').fill('小さい子');
+    await submit.evaluate(button => { button.click(); button.click(); });
     await expectDurableCount(page, 1);
-    await expect(page.locator('#nursing-list .ns-now')).toHaveText('11頭');
+    await expect(origin.locator('.ns-now')).toHaveText('10頭');
+    await expect(peer.locator('.ns-now')).toHaveText('10頭');
     await foster.click();
     await expect(selected).toHaveCount(0);
-    await expect(page.locator('#nf-pen-label')).toContainText('移動元');
+    await expect(page.locator('#nf-pen-label')).toContainText('移動先ペン');
+    await expect(page.locator('#nf-count')).toHaveValue('');
     await expect(page.locator('#nf-memo')).toHaveValue('');
-    await pen(1011).click();
     await page.locator('#nf-date').fill(recordDate);
-    await page.locator('#nf-count').fill('2');
-    await page.locator('#nursing-foster-modal .submit-btn').click();
+    await pen(1011).click();
+    await page.locator('#nf-type-chips [data-val="里子入"]').click();
+    await expect(page.locator('#nf-pen-label')).toContainText('移動元ペン');
+    await expect(selected).toHaveCount(0);
+    await expect(submit).toBeDisabled();
+    await pen(1011).click();
+    await expect(counts).toHaveCount(10);
+    await page.locator('#nf-count').fill('1');
+    await submit.click();
     await expectDurableCount(page, 2);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await showNursing(page);
-    await expect(page.locator('#nursing-list .ns-now')).toHaveText('13頭');
+    await expectDurableCount(page, 2);
+    await expect(origin.locator('.ns-now')).toHaveText('11頭');
+    await expect(peer.locator('.ns-now')).toHaveText('9頭');
     const saved = await durableState(page);
-    expect(saved.queue.map(op => [op.args[3], op.args[7]])).toEqual([
-      ['里子出', '移動先：1004　小さい子'], ['里子入', '移動元：1011']
+    expect(saved.queue.map(op => [op.type, op.args])).toEqual([
+      ['recordFosterTransfer', ['902', '2026-12-01', '1002', '905', '2026-12-03', '1011', recordDate, 2, '小さい子']],
+      ['recordFosterTransfer', ['905', '2026-12-03', '1011', '902', '2026-12-01', '1002', recordDate, 1, '']]
     ]);
+    for (const sow of saved.nursing) expect(sow.events).toHaveLength(2);
     for (const op of saved.queue) {
       expect(saved.backgroundQueue.find(savedOp => savedOp.id === op.id)?.args).toEqual(op.args);
-      expect(saved.nursing[0].events).toContainEqual(expect.objectContaining({ kind: op.args[3], memo: op.args[7] }));
+      const [from, , fromPen, to, , toPen, date, count, memo] = op.args;
+      const note = memo ? '　' + memo : '';
+      expect(saved.nursing.find(s => s.sowNo === from).events).toContainEqual(expect.objectContaining({
+        kind: '里子出', date, count, memo: '移動先：' + toPen + '（No.' + to + '）' + note
+      }));
+      expect(saved.nursing.find(s => s.sowNo === to).events).toContainEqual(expect.objectContaining({
+        kind: '里子入', date, count, memo: '移動元：' + fromPen + '（No.' + from + '）' + note
+      }));
     }
   } finally { await context.close(); }
 });
 
-test('旧画面で保存待ちの群編成に里子・死亡を記録し、圏外再起動でも頭数と全操作IDを保持する', async ({ browser }) => {
+test('旧画面で保存待ちの群編成と片側の里子に死亡を追記し、圏外再起動でも頭数と全操作IDを保持する', async ({ browser }) => {
   const { context, page } = await openOffline(browser);
   try {
     // Reproduce a group recorded on the previous version before the UI update.
@@ -378,11 +410,16 @@ test('旧画面で保存待ちの群編成に里子・死亡を記録し、圏�
     await expect(page.locator('#nursing-list').getByRole('button', { name: /群編成/ })).toHaveCount(0);
     await expect(page.locator('#nursing-list .ns-now')).toHaveText('11頭');
 
-    await page.locator('#nursing-list .n-btn-foster').click();
-    await page.locator('#nf-date').fill(recordDate);
-    await page.locator('#nf-count').fill('2');
-    await page.locator('#nursing-foster-modal .submit-btn').click();
-    await expect(page.locator('#nursing-foster-modal')).toBeHidden();
+    // A previous version queued a single event. Never infer an extra transfer from its memo.
+    await page.evaluate(date => OfflineSync.enqueueDurably('recordNursingEvent', ['902', '2026-12-01', date, '里子入', 2, '', '', '移動元：1011'], {
+      applyLocal() {
+        const sow = Nursing.findItem('902');
+        sow.fosterIn = 2;
+        sow.currentCount = 13;
+        sow.events.unshift({ date, kind: '里子入', count: 2, memo: '移動元：1011' });
+        Nursing.render();
+      }
+    }), recordDate);
     await expectDurableCount(page, 2);
     await expect(page.locator('#nursing-list .ns-now')).toHaveText('13頭');
 
@@ -398,7 +435,7 @@ test('旧画面で保存待ちの群編成に里子・死亡を記録し、圏�
     const before = await durableState(page);
     expect(before.queue.map(op => [op.type, op.args])).toEqual([
       ['recordNursingGroup', ['902', '2026-12-01', recordDate, 11, '中', '群の確認']],
-      ['recordNursingEvent', ['902', '2026-12-01', recordDate, '里子入', 2, '', '', '']],
+      ['recordNursingEvent', ['902', '2026-12-01', recordDate, '里子入', 2, '', '', '移動元：1011']],
       ['recordNursingEvent', ['902', '2026-12-01', recordDate, '死亡', 1, '下痢', '', '']]
     ]);
     expect(new Set(before.queue.map(op => op.id)).size).toBe(3);
@@ -412,7 +449,7 @@ test('旧画面で保存待ちの群編成に里子・死亡を記録し、圏�
       expect(after.nursing[0]).toMatchObject({ groupCount: 11, sizeClass: '中', fosterIn: 2, deaths: 1, currentCount: 12 });
       expect(after.nursing[0].events).toHaveLength(3);
       expect(after.accidents).toHaveLength(1);
-      expect(after.queue.map(op => op.id)).toEqual(before.queue.map(op => op.id));
+      expect(after.queue.map(op => [op.id, op.type, op.args])).toEqual(before.queue.map(op => [op.id, op.type, op.args]));
     }
   } finally { await context.close(); }
 });

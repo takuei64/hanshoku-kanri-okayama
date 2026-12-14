@@ -25,7 +25,7 @@ function screens({ failSave = false, saved = new Map() } = {}) {
   const context = vm.createContext({
     console, Date, JSON, navigator: { onLine: false }, confirm: () => true,
     setTimeout: () => 1, clearTimeout() {},
-    document: { getElementById: node, querySelectorAll: () => [{ value: 'ワクチン' }] },
+    document: { getElementById: node, querySelectorAll: selector => selector.startsWith('#nf-') ? [] : [{ value: 'ワクチン' }] },
     localStorage: { getItem: key => saved.get(key) || null, setItem: (key, val) => saved.set(key, String(val)) },
     App: {
       currentPage: 'location', today: () => '2026-10-09', setDateDefault() {},
@@ -324,28 +324,95 @@ test('both mating entry points default to 全農デュロック; ハイポー is
   assert.equal(env.saved.has('breedingSemenMakerLast_v1'), false);
 });
 
-test('nursing group, foster, death and independent weaning are durable; dead weight stays blank and mother does not move', async () => {
-  const env = screens();
+function pairedNursing(options) {
+  const env = screens(options);
+  const locations = env.c.SowLocation.list;
+  Object.assign(locations[0], { area: '分娩舎', penNo: '1002', latestFarrowingDate: '2026-10-01' });
+  locations.push({ ...locations[0], sowNo: '43', penNo: '1003', latestFarrowingDate: '2026-10-02' });
+  env.c.App.penList.push(...locations.map(({ penNo, area }) => ({ penNo, area })));
   env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  env.c.Nursing.addLocalFarrowing('43', '2026-10-02', 9, 1);
+  return env;
+}
+
+test('nursing group, two-sided foster, death and independent weaning are durable; dead weight stays blank and mother does not move', async () => {
+  const env = pairedNursing();
   env.c.Nursing.selectedSow = '42'; env.c.Nursing.selectedFarrowDate = '2026-10-01'; env.c.Nursing.selectedSize = '中';
   env.fill({ 'ng-date': '2026-10-09', 'ng-count': '10', 'ng-memo': 'group' });
   await env.c.Nursing.submitGroup();
-  env.c.Nursing.selectedFosterType = '里子入';
+  env.c.Nursing.openFosterModal('42');
+  env.c.Nursing.selectFosterType('里子入');
+  env.c.Nursing.selectFosterPen('1003');
   env.fill({ 'nf-date': '2026-10-09', 'nf-count': '2', 'nf-memo': 'foster' });
   await env.c.Nursing.submitFoster();
+  env.c.Nursing.openDeathModal('42');
   env.fill({ 'nd-date': '2026-10-09', 'nd-count': '1', 'nd-cause': '圧死', 'nd-memo': 'death' });
   await env.c.Nursing.submitDeath();
+  env.c.Nursing.openWeaningModal('42');
   env.fill({ 'wean-date': '2026-10-09', 'wean-count': '11', 'wean-deaths': '1', 'wean-memo': 'wean' });
   await env.c.Nursing.submitWeaning();
   const restarted = screens({ saved: env.saved });
   const item = restarted.c.Nursing.findItem('42');
   assert.equal(item.groupCount, 10); assert.equal(item.fosterIn, 2); assert.equal(item.deaths, 1); assert.equal(item.currentCount, 11);
   assert.equal(item.weaning.weaned, 11);
-  assert.equal(restarted.c.SowLocation.findSow('42').penNo, '2');
+  const source = restarted.c.Nursing.findItem('43');
+  assert.equal(source.fosterOut, 2);
+  assert.equal(source.currentCount, 6);
+  assert.equal(source.events[0].memo, '移動先：1002（No.42）　foster');
+  assert.equal(item.events.find(event => event.kind === '里子入').memo, '移動元：1003（No.43）　foster');
+  assert.equal(restarted.c.SowLocation.findSow('42').penNo, '1002');
   assert.equal(restarted.c.SowLocation.findSow('42').status, '');
-  assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['recordNursingGroup', 'recordNursingEvent', 'recordNursingEvent', 'recordNursingWeaning']);
+  assert.deepEqual(restarted.c.OfflineSync.queue.map(op => op.type), ['recordNursingGroup', 'recordFosterTransfer', 'recordNursingEvent', 'recordNursingWeaning']);
+  assert.deepEqual(restarted.c.OfflineSync.queue[1].args, ['43', '2026-10-02', '1003', '42', '2026-10-01', '1002', '2026-10-09', 2, 'foster']);
   assert.equal(restarted.c.OfflineSync.queue[2].args[6], '');
   assert.equal(restarted.c.Farrowing.accidentList[0].weightKg, '');
+});
+
+test('re-entering a transfer on the receiving card after restart warns before counting it twice', async () => {
+  const env = pairedNursing();
+  env.c.Nursing.openFosterModal('42');
+  env.c.Nursing.selectFosterPen('1003');
+  env.fill({ 'nf-date': '2026-10-09', 'nf-count': 2 });
+  await env.c.Nursing.submitFoster();
+  const restarted = screens({ saved: env.saved });
+  const messages = [];
+  restarted.c.confirm = message => { messages.push(message); return false; };
+  restarted.c.Nursing.openFosterModal('43');
+  restarted.c.Nursing.selectFosterType('里子入');
+  restarted.c.Nursing.selectFosterPen('1002');
+  restarted.fill({ 'nf-date': '2026-10-09', 'nf-count': 2 });
+  await restarted.c.Nursing.submitFoster();
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /42.*43.*2頭/);
+  assert.equal(restarted.c.OfflineSync.queue.length, 1);
+  assert.deepEqual(restarted.snapshot(), env.snapshot());
+});
+
+test('an unavailable foster partner, invalid date or invalid source count never leaves a one-sided record', async () => {
+  for (const { reason, pen = '1003', count = 1, date = '2026-10-09', reverse, change } of [
+    { reason: 'missing', pen: '' },
+    { reason: 'own pen', pen: '1002' },
+    { reason: 'empty pen', pen: '1011' },
+    { reason: 'weaned', change: c => { c.Nursing.findItem('43').weaning = { date: '2026-10-08' }; } },
+    { reason: 'moved', change: c => { c.SowLocation.findSow('43').penNo = '1004'; } },
+    { reason: 'before peer birth', date: '2026-10-01' },
+    { reason: 'future', date: '2026-10-10' },
+    { reason: 'fraction', count: 1.5 },
+    { reason: 'too many', count: 12 },
+    { reason: 'too many in reverse', count: 9, reverse: true }
+  ]) {
+    const env = pairedNursing();
+    env.c.Nursing.openFosterModal('42');
+    if (reverse) env.c.Nursing.selectFosterType('里子入');
+    if (pen) env.c.Nursing.selectFosterPen(pen);
+    env.fill({ 'nf-date': date, 'nf-count': count });
+    if (change) change(env.c);
+    const before = env.snapshot();
+    await env.c.Nursing.submitFoster();
+    assert.deepEqual(env.snapshot(), before, reason);
+    assert.equal(env.c.OfflineSync.queue.length, 0, reason);
+    assert.equal(env.hidden.length, 0, reason);
+  }
 });
 
 test('split stillbirth counts enqueue with observation fields and add nursing only after durable acceptance', async () => {
@@ -375,8 +442,9 @@ test('mating plan undo keeps both ordered operations instead of deleting an oper
 });
 
 test('new nursing and maker settings reject failed durable writes without hiding forms or mutating data', async () => {
-  const env = screens({ failSave: true });
-  env.c.Nursing.addLocalFarrowing('42', '2026-10-01', 12, 1);
+  const env = pairedNursing({ failSave: true });
+  env.c.Nursing.openFosterModal('42');
+  env.c.Nursing.selectFosterPen('1003');
   env.c.Nursing.selectedSow = '42'; env.c.Nursing.selectedFarrowDate = '2026-10-01'; env.c.Nursing.selectedSize = '中';
   env.fill({ 'ng-date': '2026-10-09', 'ng-count': '10', 'nf-date': '2026-10-09', 'nf-count': '2', 'nd-date': '2026-10-09', 'nd-count': '1',
     'wean-date': '2026-10-09', 'wean-count': '11', 'wean-deaths': '1' });
