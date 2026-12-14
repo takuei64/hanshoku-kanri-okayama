@@ -2,7 +2,7 @@
 
 importScripts('./pwa-config.js', './sync-store.js', './auth-client.js');
 
-const CACHE_NAME = 'breeding-okayama-pwa-v12-task-table';
+const CACHE_NAME = 'breeding-okayama-pwa-v13-nursing-pens';
 const BASE_PATH = '/hanshoku-kanri-okayama/';
 const APP_SHELL = [
   '', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
