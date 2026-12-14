@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_task_master';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_nursing_history';
 var CACHE_KEY_MATING = 'matingMap_v4';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -1377,6 +1377,155 @@ function recordWeaning(sowNo, dateStr, weanedCount, targetPen, authToken) {
   } catch (e) {
     return { success: false, error: e.message };
   } finally { lock.releaseLock(); }
+}
+
+/** A nursing cycle has at most one weaning. Never infer a row from its position in history. */
+function findUniqueNursingWeaning_(ss, sowNo, cycle) {
+  var sheet = ss.getSheetByName('離乳');
+  if (!sheet) return null;
+  var rows = sheet.getDataRange().getValues(), header = rows[0] || [], found = null;
+  var columns = namedColumns_(header, { memo: ['メモ', '備考'] });
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    if (normalizeSowNo(row[0]) !== sowNo) continue;
+    var date = toDateString(row[1]);
+    if (date < cycle.date || (cycle.nextDate && date >= cycle.nextDate)) continue;
+    if (found) throw new Error('この分娩に離乳記録が複数あります。離乳シートを確認してください');
+    if (!/^母豚(番号|No\.?)$/i.test(String(header[0]).trim()) ||
+        String(header[1]).trim() !== '離乳日' || String(header[2]).trim() !== '離乳頭数' ||
+        !/^((ほ|哺)育中の)?死亡(頭)?数$/.test(String(header[3]).trim()) ||
+        header.filter(function(name) { return /^(メモ|備考)$/.test(String(name).trim()); }).length > 1) {
+      throw new Error('離乳シートの列の並びとメモ・備考の見出しを確認してください');
+    }
+    found = {
+      sheet: sheet, row: i + 1, values: row, memoColumn: columns.memo, date: date,
+      weaned: Number(row[2]), deaths: Number(row[3] || 0), deathsBlank: row[3] === '' || row[3] == null,
+      memo: String(namedValue_(row, columns, 'memo') || '').trim()
+    };
+  }
+  return found;
+}
+
+function checkNursingWeaningDate_(ss, sn, cycle, newDate) {
+  var nursing = getSheetData(ss, NURSING_SHEET_NAME), accidents = getSheetData(ss, 'ほ育事故');
+  for (var i = 1; i < nursing.length; i++) {
+    var row = nursing[i];
+    if (normalizeSowNo(row[0]) !== sn) continue;
+    var birth = toDateString(row[1]);
+    if (birth && birth !== cycle.date) continue;
+    if (toDateString(row[2]) > newDate) throw new Error('離乳日より後に哺乳の記録があります。里子・死亡・群編成の日付を確認してください');
+  }
+  for (var a = 1; a < accidents.length; a++) {
+    if (normalizeSowNo(accidents[a][0]) === sn && toDateString(accidents[a][1]) > newDate) {
+      throw new Error('離乳日より後にほ育事故の記録があります。死亡日を確認してください');
+    }
+  }
+}
+
+/** recordWeaning writes a marked move. On deletion retain the actual move, removing only its marker. */
+function prepareNursingWeaningMove_(ss, sn, birth, oldDate, newDate, changes) {
+  var sheet = ss.getSheetByName('繁殖管理');
+  if (!sheet || sheet.getLastRow() < 2) return;
+  var rows = sheet.getRange(1, 1, sheet.getLastRow(), 5).getValues(), link = 0, pen = '';
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    if (normalizeSowNo(row[1]) !== sn || String(row[4]).trim() !== '離乳') continue;
+    var linkedDate = toDateString(row[0]);
+    if (linkedDate && linkedDate < birth) continue;
+    pen = normalizePenNo(row[2]);
+    if (link || linkedDate !== oldDate || !pen || (row[3] !== '' && row[3] != null) ||
+        getPenAreaForCurrent_(ss, pen) !== '繁殖舎') {
+      throw new Error('離乳時の移動を特定できません。繁殖管理シートを確認してください');
+    }
+    link = i;
+  }
+  if (!link) return;
+  if (!newDate) {
+    changes.push({ sheet: sheet, row: link + 1, column: 5, before: [rows[link][4]], after: null });
+    return;
+  }
+  var date = toDateString(newDate), lower = date < oldDate ? date : oldDate, upper = date > oldDate ? date : oldDate;
+  var hasLaterMove = false;
+  for (var j = 1; j < rows.length; j++) {
+    if (j === link || normalizeSowNo(rows[j][1]) !== sn) continue;
+    var moved = toDateString(rows[j][0]);
+    if (isRetiredStatus_(rows[j][4]) && moved >= lower && moved <= upper) {
+      throw new Error('離乳日の変更で廃用の記録と重なります。廃用日を確認してください');
+    }
+    if (!normalizePenNo(rows[j][2])) continue;
+    if (moved >= lower && moved <= upper) throw new Error('離乳日の変更で別の移動と重なります。移動日を確認してください');
+    if (moved > upper) hasLaterMove = true;
+  }
+  changes.push({ sheet: sheet, row: link + 1, column: 1, before: [rows[link][0]], after: [newDate] });
+  // Only the last move can affect the current index. Do not rebuild it or reset later statuses.
+  var current = ss.getSheetByName(CURRENT_STATUS_SHEET);
+  if (hasLaterMove || !current || current.getLastRow() < 2) return;
+  var data = current.getRange(1, 1, current.getLastRow(), 4).getValues(), seen = false;
+  if (data[0].join('\t') !== CURRENT_STATUS_HEADERS.slice(0, 4).join('\t')) {
+    throw new Error('母豚現在状況の列の並びを確認してください');
+  }
+  for (var k = 1; k < data.length; k++) {
+    if (normalizeSowNo(data[k][0]) !== sn) continue;
+    if (seen || currentDateStr_(data[k][3]) !== oldDate || normalizePenNo(data[k][1]) !== pen) {
+      throw new Error('離乳時の移動と母豚現在状況が一致しません。移動記録を確認してください');
+    }
+    seen = true;
+    changes.push({ sheet: current, row: k + 1, column: 4, before: [data[k][3]], after: [date] });
+  }
+}
+
+/** Run under the offline queue's lock. Keep the prediction formulas and unrelated columns intact. */
+function changeNursingWeaning_(ss, operation) {
+  var args = operation.args, birth = args[1], previous = args[2], next = args[3];
+  var input = parseNursingInput_(args[0], birth, previous.date, previous.weaned, 0);
+  var sn = input.sowNo, cycle = nursingCycleForDate_(ss, input);
+  if (!birth || cycle.duplicate || cycle.nextDate) throw new Error('最新の分娩記録を特定できません。分娩日を確認してください');
+  var found = findUniqueNursingWeaning_(ss, sn, cycle);
+  if (!found || found.date !== previous.date || found.weaned !== input.count ||
+      found.deaths !== parseEditableRecordCount_(previous.deaths, '死亡頭数', 0) ||
+      (previous.deathsBlank !== undefined && found.deathsBlank !== previous.deathsBlank) ||
+      found.memo !== String(previous.memo || '').trim()) {
+    throw new Error('離乳記録が変更されたか、見つかりません。再読み込みして確認してください');
+  }
+  var changes = [], values = found.values, memo = '', column = found.memoColumn;
+  function changeCell(col, value) {
+    changes.push({ sheet: found.sheet, row: found.row, column: col,
+      before: [values[col - 1] == null ? '' : values[col - 1]], after: value === '' ? null : [value] });
+  }
+  if (next === null) {
+    changes.push({ sheet: found.sheet, row: found.row, column: 1, before: values.slice(0, 4), after: null });
+    prepareNursingWeaningMove_(ss, sn, birth, found.date, null, changes);
+  } else {
+    var updated = parseNursingInput_(sn, birth, next.date, next.weaned, 0);
+    var deaths = parseEditableRecordCount_(next.deaths, '死亡頭数', 0);
+    if (next.deathsBlank && deaths) throw new Error('死亡頭数を確認してください');
+    if (found.date !== next.date) {
+      if (next.date > toDateString(new Date())) throw new Error('離乳日は本日以前を指定してください');
+      checkNursingWeaningDate_(ss, sn, cycle, next.date);
+      prepareNursingWeaningMove_(ss, sn, birth, found.date, updated.date, changes);
+      changeCell(2, updated.date);
+    }
+    if (found.weaned !== updated.count) changeCell(3, updated.count);
+    var blank = next.deathsBlank === true ||
+      (found.deathsBlank && !deaths && previous.deathsBlank === undefined && next.deathsBlank === undefined);
+    if (found.deaths !== deaths || found.deathsBlank !== blank) changeCell(4, blank ? '' : deaths);
+    memo = String(next.memo || '').trim();
+  }
+  if (memo !== found.memo || (next === null && column && values[column - 1] !== '')) {
+    if (!column) {
+      column = Math.max(4, values.length) + 1;
+      changes.push({ sheet: found.sheet, row: 1, column: column, before: [''], after: ['備考'] });
+    }
+    changeCell(column, memo);
+  }
+  if (changes.length) {
+    try { nursingChanges_(changes); }
+    finally {
+      try { invalidateSowHistory_(); } catch (historyError) {}
+      try { invalidateInitialCache_(); } catch (cacheError) {}
+    }
+  }
+  return { success: true };
 }
 
 /** 個体カードから種付日を修正する。 */

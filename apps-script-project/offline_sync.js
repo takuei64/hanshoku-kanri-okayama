@@ -149,6 +149,8 @@ function validateQueuedOperation_(operation) {
     recordNursingEvent: 8,
     recordFosterTransfer: 9,
     changeFosterTransfer: 3,
+    changeNursingDeath: 4,
+    changeNursingWeaning: 4,
     recordNursingWeaning: [5, 6],
     upsertSowMaster: 4,
     batchUpsertSowMaster: 1
@@ -160,6 +162,35 @@ function validateQueuedOperation_(operation) {
   if (type === 'recordPenTasks' && !Array.isArray(operation.args[1])) return '作業項目が不正です';
   if (type === 'saveSemenMakers') return Array.isArray(operation.args[0]) ? '' : 'メーカー一覧が不正です';
   if (type === 'batchUpsertSowMaster') return Array.isArray(operation.args[0]) && operation.args[0].length ? '' : '母豚マスターの一覧が不正です';
+  if (type === 'changeNursingDeath' || type === 'changeNursingWeaning') {
+    var args = operation.args, death = type === 'changeNursingDeath';
+    var validDay = function(day) {
+      if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+      var parsed = new Date(day + 'T00:00:00Z');
+      return !isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+    };
+    if (typeof args[0] !== 'string' || !args[0].trim() || /^\s*=/.test(args[0]) || !validDay(args[1])) return '母豚Noと分娩日を確認してください';
+    for (var p = 2; p <= 3; p++) {
+      var rec = args[p];
+      if (p === 3 && rec === null) break;
+      if (!rec || Array.isArray(rec) || !validDay(rec.date)) return '日付を確認してください';
+      if (p === 3 && rec.date < args[1]) return '分娩日以降を指定してください';
+      if (p === 3 && rec.date > toDateString(new Date())) return '日付は今日以前を指定してください';
+      if (typeof rec.memo !== 'string' || (p === 3 && /^\s*=/.test(rec.memo))) return 'メモを確認してください';
+      if (death) {
+        if (!Number.isSafeInteger(rec.count) || rec.count < 1) return '死亡頭数は1以上の整数で入力してください';
+        if (typeof rec.cause !== 'string' || (p === 3 && (/^\s*=/.test(rec.cause) ||
+            (rec.cause !== args[2].cause && ['', '圧死', '虚弱', '下痢', 'その他'].indexOf(rec.cause) < 0)))) return '死亡原因を確認してください';
+        if ((rec.weightKg !== '' && (!Number.isFinite(rec.weightKg) || rec.weightKg < 0)) ||
+            rec.weightKg !== args[2].weightKg) return '元の体重を確認してください';
+        if (rec.deathSource !== undefined && ['nursing', 'accident', 'both'].indexOf(rec.deathSource) < 0) return '死亡の登録元を確認してください';
+      } else {
+        if (!Number.isSafeInteger(rec.weaned) || rec.weaned < 0 || !Number.isSafeInteger(rec.deaths) || rec.deaths < 0 ||
+            (rec.deathsBlank !== undefined && typeof rec.deathsBlank !== 'boolean') || (rec.deathsBlank && rec.deaths)) return '離乳・死亡頭数を確認してください';
+      }
+    }
+    return '';
+  }
   if (type === 'changeFosterTransfer') {
     // 旧版で自動作成した対だけは空のIDで照合する。削除時は変更後の値をnullにする。
     var previousId = operation.args[0], previous = operation.args[1], next = operation.args[2];
@@ -248,6 +279,8 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     recordMating: ['種付', '繁殖管理'], recordFarrowing: ['分娩'], recordWeaning: ['離乳', '繁殖管理', 'ペンマスタ'],
     recordFosterTransfer: ['繁殖管理', 'ペンマスタ', '種付', '分娩', '離乳', 'ほ育事故'],
     changeFosterTransfer: ['哺乳群編成', '繁殖管理', 'ペンマスタ', '種付', '分娩', '離乳', 'ほ育事故'],
+    changeNursingDeath: ['分娩', '離乳'],
+    changeNursingWeaning: ['分娩', '離乳', '繁殖管理'],
     deleteBreedingRecord: ['繁殖管理'], deleteMatingRecord: ['種付'], deleteFarrowingRecord: ['分娩'], deleteWeaningRecord: ['離乳'],
     updateMatingRecord: ['種付'], updateFarrowingRecord: ['分娩'], updateWeaningRecord: ['離乳'], updateBTRecord: ['繁殖管理']
   }[type] || [];
@@ -275,6 +308,10 @@ function dispatchQueuedOperation_(type, args, authToken, operation) {
     case 'recordNursingAccident':
       if (args.length === 6) return recordNursingAccident(args[0], args[1], args[2], authToken, args[3], args[4], args[5]);
       return recordNursingAccident(args[0], args[1], args[2], authToken);
+    case 'changeNursingDeath':
+      return changeNursingDeath_(ss, operation);
+    case 'changeNursingWeaning':
+      return changeNursingWeaning_(ss, operation);
     case 'recordNursingWeaning':
       if (args.length === 6) return recordNursingWeaning(args[0], args[1], args[2], args[3], args[4], authToken, args[5]);
       return recordNursingWeaning(args[0], args[1], args[2], args[3], args[4], authToken);

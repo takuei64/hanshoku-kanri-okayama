@@ -299,6 +299,10 @@ var OfflineSync = {
   },
   errorText: function(e) { return e && (e.message || String(e)) || '通信エラー'; },
   describeOperation: function(op) {
+    if ((op.type === 'changeNursingDeath' || op.type === 'changeNursingWeaning') && op.args && op.args[2]) {
+      return (op.type === 'changeNursingDeath' ? '死亡' : '離乳') + (op.args[3] === null ? '削除' : '修正') +
+        ' No.' + op.args[0] + ' ' + op.args[2].date;
+    }
     if (op.type === 'changeFosterTransfer' && op.args && op.args[1]) {
       var previous = op.args[1], next = op.args[2];
       return (next ? '里子の修正' : '里子の削除') + ' ' + previous[6] + ' No.' + previous[0] + ' → No.' +
