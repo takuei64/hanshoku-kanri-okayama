@@ -785,13 +785,33 @@ body {
   padding-top: 5px; margin-bottom: 8px; line-height: 1.45;
 }
 .nursing-event-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nursing-event-edit {
+.nursing-event-edit, .nursing-history-button {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; margin: 3px 0;
   font: inherit; font-size: 13px; text-align: left; padding: 5px 8px; border: 1px solid #e3d0ec;
   border-radius: 8px; background: #fcf8ff; color: var(--text); cursor: pointer;
 }
-.nursing-event-edit span { min-width: 0; overflow-wrap: anywhere; }
-.nursing-event-edit b { color: #701b91; flex-shrink: 0; margin-left: auto; font-size: 12px; }
+.nursing-event-edit span, .nursing-history-button span { min-width: 0; overflow-wrap: anywhere; }
+.nursing-event-edit b, .nursing-history-button b { color: #701b91; flex-shrink: 0; margin-left: auto; font-size: 12px; }
+.accident-edit { border: 1px solid #e3d0ec; background: #fcf8ff; color: #701b91; border-radius: 7px; font-weight: 700; font-size: 12px; min-height: 42px; padding: 4px; cursor: pointer; }
+#nursing-weaned { margin: 12px 0; }
+#nursing-weaned summary { padding: 14px; color: var(--primary); cursor: pointer; font-weight: 700; background: #fff; border-radius: 10px; }
+#nursing-weaned p, .nursing-history-title small { color: var(--text-sub); font-size: 13px; }
+.nursing-history-title { margin-bottom: 8px; }
+.nursing-history-title small { margin-left: 12px; }
+#nursing-history-modal [hidden] { display: none; }
+#nursing-history-modal .modal-content { max-width: 490px; max-height: 94vh; max-height: 94dvh; padding-top: 16px; }
+#nursing-history-modal .modal-title { font-size: 17px; margin: 0 24px 6px; }
+#nursing-history-modal .modal-close { top: 2px; right: 4px; }
+#nursing-history-modal .form-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+#nursing-history-modal .form-group { min-width: 0; margin-bottom: 8px; }
+#nh-date { min-width: 0; padding-inline: 5px; }
+#nh-original, #nh-preview { font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; text-align: center; margin-bottom: 10px; }
+#nh-fields { margin-top: 10px; }
+#nh-preview { background: #f5effa; color: #57236d; border-radius: 8px; padding: 8px; margin-top: 10px; }
+#nh-delete, #nh-preview.error { color: #b3261e; }
+#nh-modify[aria-pressed="true"], #nh-submit { background: #7b1fa2; border-color: #7b1fa2; color: white; }
+#nh-delete[aria-pressed="true"], #nh-submit.delete { background: #b3261e; border-color: #b3261e; color: white; }
+#nh-submit:disabled { opacity: .5; }
 .nursing-events summary { padding: 8px 0; font-size: 13px; color: var(--primary); cursor: pointer; }
 
 .nursing-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
