@@ -4,7 +4,7 @@
 
 var NURSING_SHEET_NAME = '哺乳群編成';
 var NURSING_HEADERS = [
-  '母豚No', '分娩日', '記録日', '種別', '頭数', 'サイズ区分', '原因', '体重kg', 'メモ'
+  '母豚No', '分娩日', '記録日', '種別', '頭数', 'サイズ区分', '原因', '体重kg', 'メモ', '里子移動ID'
 ];
 var NURSING_WINDOW_DAYS = 45;
 
@@ -147,7 +147,7 @@ function buildNursingList_(ss, currentRows) {
         recordedDeathKeys[nSow + '|' + nDate + '|' + cnt] = (recordedDeathKeys[nSow + '|' + nDate + '|' + cnt] || 0) + 1;
       }
 
-      item.events.push({
+      var event = {
         date: nDate,
         kind: kind,
         count: cnt,
@@ -155,7 +155,11 @@ function buildNursingList_(ss, currentRows) {
         cause: cause,
         weightKg: weight,
         memo: memo
-      });
+      };
+      if ((kind === '里子出' || kind === '里子入') && nData[0][9] === NURSING_HEADERS[9] && nr[9]) {
+        event.transferId = String(nr[9]);
+      }
+      item.events.push(event);
     }
   }
 
@@ -217,9 +221,13 @@ function buildNursingList_(ss, currentRows) {
     var it = latestBySow[sowKeys[k]];
     var base = it.groupCount !== null ? it.groupCount : it.liveBorn;
     it.currentCount = Math.max(0, base + it.fosterIn - it.fosterOut - it.deaths);
-    // イベントは新しい順（最大12件に絞ってキャッシュサイズを抑える）
+    // 直近12件のほか、哺乳中の里子移動は片側の履歴が押し出されても訂正に使う。
     it.events.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
-    if (it.events.length > 12) it.events = it.events.slice(0, 12);
+    if (it.events.length > 12) {
+      it.events = it.weaning || it.area !== '分娩舎' ? it.events.slice(0, 12) : it.events.filter(function(ev, index) {
+        return index < 12 || ev.transferId || (/^里子[出入]$/.test(ev.kind) && /^移動[元先]：\d+（No\./.test(ev.memo));
+      });
+    }
     list.push(it);
   }
 
@@ -303,32 +311,49 @@ function recordNursingEvent(sowNo, farrowDateStr, dateStr, eventType, count, cau
   }
 }
 
-/** 同期受付の認証・ロック・操作IDの下で、出す側と受ける側を一括で追記する。 */
-function recordFosterTransfer_(ss, args) {
-  var from = parseNursingInput_(args[0], args[1], args[6], args[7], 1);
-  var to = parseNursingInput_(args[3], args[4], args[6], args[7], 1);
-  var today = new Date();
-  if (args[6] > toDateString(today)) throw new Error('里子の記録日は今日以前の日付を指定してください');
+/** シートから得た値を使って新規・訂正・削除を同じルールで検証する。同期受付のロック内で実行。 */
+function saveFosterTransfer_(ss, operation) {
+  var change = operation.type === 'changeFosterTransfer';
+  var args = operation.args;
+  var previous = change ? parseFosterTransfer_(args[1], args[0]) : null;
+  var replacement = change ? args[2] : args;
+  var next = replacement && parseFosterTransfer_(replacement, operation.id);
+  var sheet = ss.getSheetByName(NURSING_SHEET_NAME);
+  var data = sheet ? sheet.getDataRange().getValues() : [];
+  var addHeader = sheet && validateFosterColumns_(sheet, data);
+  if (data.some(function(row) { return row[9] === operation.id; })) {
+    throw new Error('同じ里子移動IDが使われています。記録を確認してください');
+  }
+  var row = previous ? findFosterPair_(data, previous) : 0;
+  var existingWidth = addHeader ? 9 : NURSING_HEADERS.length;
+  if (previous && rangeHasFormula_(sheet.getRange(row, 1, 2, existingWidth))) {
+    throw new Error('里子の記録に数式があります。台帳を確認してください');
+  }
 
-  // 端末の一覧はオフライン中に古くなり得る。原簿と、表示用の現在状況があればその両方を照合する。
+  // 圏外保存中の移動・離乳等に備え、関係する2～3頭を同じ原簿の読み取りで確認する。
+  var today = new Date();
   var pens = getSheetData(ss, 'ペンマスタ'), areas = Object.create(null);
   for (var p = 1; p < pens.length; p++) areas[normalizePenNo(pens[p][0])] = pens[p][1];
   var source = parseBreedingData_(getSheetData(ss, '繁殖管理'), areas);
-  var current = [];
+  var current = [], targetPens = [(previous || next).fromPen];
+  if (previous) targetPens.push(previous.toPen);
+  if (next) targetPens.push(next.toPen);
   Object.keys(source.latestPen).forEach(function(sn) {
     var pen = source.latestPen[sn];
-    if ((pen.penNo === args[2] || pen.penNo === args[5]) && !isRetiredSow_(source.latestStatus, sn)) {
+    if (targetPens.indexOf(pen.penNo) >= 0 && !isRetiredSow_(source.latestStatus, sn)) {
       current.push({ sowNo: sn, penNo: pen.penNo, area: pen.area, latestMoveDate: toDateString(pen.date) });
     }
   });
   var index = ss.getSheetByName(CURRENT_STATUS_SHEET);
   var indexed = index && index.getLastRow() > 1 ? getCurrentStatusRows_(ss) : null;
-  var matings = getSheetData(ss, '種付');
-  var births = getSheetData(ss, '分娩');
+  var matings = getSheetData(ss, '種付'), births = getSheetData(ss, '分娩');
   var weaningSheet = ss.getSheetByName('離乳'), weanings = weaningSheet.getDataRange().getValues();
+  var cycles = Object.create(null);
   function checkMother(input, penNo) {
     validateFosterLocation_(current, input, penNo);
     if (indexed) validateFosterLocation_(indexed, input, penNo);
+    // 移動日の照合は訂正前後の両方で、同じ分娩周期の原簿確認は1回だけ。
+    if (cycles[input.sowNo] && cycles[input.sowNo].date === toDateString(input.farrowDate)) return;
     var cycle = nursingCycleForDate_(ss, input, births);
     var latestMating = toDateString(latestDateForSow_(matings, 0, 1, input.sowNo));
     if (cycle.duplicate || cycle.nextDate || latestMating >= cycle.date || daysSince_(cycle.date, today) > NURSING_WINDOW_DAYS) {
@@ -337,29 +362,109 @@ function recordFosterTransfer_(ss, args) {
     if (findNursingWeaningInCycle_(weaningSheet, input.sowNo, cycle, weanings)) {
       throw new Error('No.' + input.sowNo + ' は離乳済みです。哺乳中の母豚を確認してください');
     }
-    return cycle;
+    cycles[input.sowNo] = cycle;
   }
-  var sourceCycle = checkMother(from, args[2]);
-  checkMother(to, args[5]);
-  validateNursingCountAvailable_(ss, from, '里子出', sourceCycle);
+  [previous, next].forEach(function(pair) {
+    if (!pair) return;
+    checkMother(pair.from, pair.fromPen);
+    checkMother(pair.to, pair.toPen);
+  });
 
-  var memo = args[8].trim();
-  var suffix = memo ? '　' + memo : '';
-  var rows = [
-    [from.sowNo, from.farrowDate, from.date, '里子出', from.count, '', '', '', '移動先：' + args[5] + '（No.' + to.sowNo + '）' + suffix],
-    [to.sowNo, to.farrowDate, to.date, '里子入', to.count, '', '', '', '移動元：' + args[2] + '（No.' + from.sowNo + '）' + suffix]
-  ];
-  var sheet = ensureNursingSheet_(ss);
-  var lastRow = sheet.getLastRow();
-  var capacity = typeof sheet.getMaxRows === 'function' ? sheet.getMaxRows() : lastRow + rows.length;
+  var accidents = getSheetData(ss, 'ほ育事故');
+  if (previous) {
+    // 取り消しだけを先に検証すると、元の里子入の後に死亡等があった場合に有効な訂正も止まる。
+    // 配列上で2行を置き換え、訂正後の頭数が各日末に負にならないか検証する。
+    data[row - 1] = next ? next.rows[0] : [];
+    data[row] = next ? next.rows[1] : [];
+    var since = next && next.date < previous.date ? next.date : previous.date;
+    Object.keys(cycles).forEach(function(sn) {
+      nursingBalance_(sn, cycles[sn], data, accidents, since);
+    });
+  } else {
+    var available = nursingBalance_(next.from.sowNo, cycles[next.from.sowNo], data, accidents);
+    checkNursingLoss_(next.from.count, available, '里子出');
+  }
+
+  if (!sheet) sheet = ensureNursingSheet_(ss);
+  if (!previous) row = sheet.getLastRow() + 1;
   markQueuedMutation_();
-  if (capacity < lastRow + rows.length) sheet.insertRowsAfter(capacity, lastRow + rows.length - capacity);
   try {
-    sheet.getRange(lastRow + 1, 1, rows.length, NURSING_HEADERS.length).setValues(rows);
+    if (next && addHeader) {
+      if (typeof sheet.getMaxColumns === 'function' && sheet.getMaxColumns() < 10) sheet.insertColumnAfter(9);
+      sheet.getRange(1, 10).setValue(NURSING_HEADERS[9]);
+    }
+    if (!previous && typeof sheet.getMaxRows === 'function') {
+      var capacity = sheet.getMaxRows();
+      if (capacity < row + 1) sheet.insertRowsAfter(capacity, row + 1 - capacity);
+    }
+    // 行ごと消すと他の列の数式を巻き込む。操作IDの先頭ゼロも保持する。
+    var range = sheet.getRange(row, 1, 2, next ? NURSING_HEADERS.length : existingWidth);
+    if (next) {
+      if (/^\d+$/.test(operation.id)) sheet.getRange(row, 10, 2, 1).setNumberFormat('@');
+      range.setValues(next.rows);
+    } else {
+      range.clearContent();
+    }
   } finally {
     invalidateInitialCache_();
   }
   return { success: true };
+}
+
+function parseFosterTransfer_(args, id) {
+  var from = parseNursingInput_(args[0], args[1], args[6], args[7], 1);
+  var to = parseNursingInput_(args[3], args[4], args[6], args[7], 1);
+  if (args[6] > toDateString(new Date())) throw new Error('里子の記録日は今日以前の日付を指定してください');
+  var memo = args[8].trim(), suffix = memo ? '　' + memo : '';
+  return {
+    from: from, to: to, fromPen: args[2], toPen: args[5], date: args[6], id: id,
+    rows: [
+      [from.sowNo, from.farrowDate, from.date, '里子出', from.count, '', '', '', '移動先：' + args[5] + '（No.' + to.sowNo + '）' + suffix, id],
+      [to.sowNo, to.farrowDate, to.date, '里子入', to.count, '', '', '', '移動元：' + args[2] + '（No.' + from.sowNo + '）' + suffix, id]
+    ]
+  };
+}
+
+function rangeHasFormula_(range) {
+  return range.getFormulas().some(function(row) { return row.some(function(formula) { return !!formula; }); });
+}
+
+// 旧台帳のJ列が空の場合だけ、初回登録・訂正時にID列を追加する。
+function validateFosterColumns_(sheet, data) {
+  var header = data[0] || [];
+  [0, 1, 2, 3, 4, 8].forEach(function(column) {
+    var name = String(header[column] || '').trim(), expected = NURSING_HEADERS.indexOf(name);
+    if (!name || (expected >= 0 && expected !== column)) throw new Error('哺乳群編成の列の並びを確認してください');
+  });
+  if (header[9] === NURSING_HEADERS[9]) return false;
+  var hasColumn = typeof sheet.getMaxColumns !== 'function' || sheet.getMaxColumns() >= 10;
+  if (data.some(function(row) { return row[9] !== undefined && row[9] !== ''; }) ||
+      (hasColumn && rangeHasFormula_(sheet.getRange(1, 10, data.length, 1)))) {
+    throw new Error('哺乳群編成のJ列が使用中です。列の並びを確認してください');
+  }
+  return true;
+}
+
+// 版IDが変わったものは上書きしない。旧版は両行がそれぞれ一意かつ隣接する場合だけ訂正可能。
+function findFosterPair_(data, previous) {
+  function same(row, expected) {
+    return normalizeSowNo(row[0]) === expected[0] && row[3] === expected[3] &&
+      row[4] === expected[4] && row[5] === '' && row[6] === '' && row[7] === '' &&
+      row[8] === expected[8] && toDateString(row[1]) === toDateString(expected[1]) &&
+      toDateString(row[2]) === previous.date;
+  }
+  var outgoing = [], incoming = [], matches = 0;
+  for (var i = 1; i < data.length; i++) {
+    var row = data[i];
+    if ((row[9] === undefined ? '' : row[9]) !== previous.id) continue;
+    matches++;
+    if (same(row, previous.rows[0])) outgoing.push(i + 1);
+    if (same(row, previous.rows[1])) incoming.push(i + 1);
+  }
+  if ((previous.id && matches !== 2) || outgoing.length !== 1 || incoming.length !== 1 || incoming[0] !== outgoing[0] + 1) {
+    throw new Error('里子出と里子入の組み合わせを特定できません。一覧を更新して記録を確認してください');
+  }
+  return outgoing[0];
 }
 
 function validateFosterLocation_(rows, input, penNo) {
@@ -458,46 +563,62 @@ function findNursingWeaningInCycle_(sheet, sowNo, cycle, weaningRows) {
 }
 
 /** Validate losses from the complete birth cycle, including legacy accidents, before either sheet is written. */
-function validateNursingCountAvailable_(ss, input, eventType, selectedCycle) {
-  var cycle = selectedCycle || nursingCycleForDate_(ss, input);
-  var base = cycle.liveBorn, fosterIn = 0, fosterOut = 0, deaths = 0, pairedDeaths = {};
-  var nursingSheet = ss.getSheetByName(NURSING_SHEET_NAME);
-  var rows = nursingSheet ? nursingSheet.getDataRange().getValues() : [];
-  // 一括登録時は旧見出しも許容しつつ、必須列の欠落や既知の列の入れ替わりを拒否する。
-  if (selectedCycle && nursingSheet) {
-    var header = rows[0] || [];
-    [0, 1, 2, 3, 4, 8].forEach(function(column) {
-      var name = String(header[column] || '').trim(), expected = NURSING_HEADERS.indexOf(name);
-      if (!name || (expected >= 0 && expected !== column)) throw new Error('哺乳群編成の列の並びを確認してください');
-    });
+function validateNursingCountAvailable_(ss, input, eventType) {
+  var cycle = nursingCycleForDate_(ss, input);
+  var available = nursingBalance_(input.sowNo, cycle, getSheetData(ss, NURSING_SHEET_NAME), getSheetData(ss, 'ほ育事故'));
+  checkNursingLoss_(input.count, available, eventType);
+  return available;
+}
+
+function checkNursingLoss_(count, available, eventType) {
+  if (count > available) throw new Error(eventType + '頭数が記録上の残り' + available + '頭を超えています。群編成・里子・死亡の記録を確認してください');
+}
+
+function nursingBalance_(sowNo, cycle, rows, accidents, since) {
+  var base = cycle.liveBorn, groupDate = '', pairedDeaths = {}, change = 0;
+  var daily = since ? Object.create(null) : null;
+  function adjust(date, amount) {
+    change += amount;
+    if (daily) daily[date] = (daily[date] || 0) + amount;
   }
   for (var i = 1; i < rows.length; i++) {
     var row = rows[i];
-    if (normalizeSowNo(row[0]) !== input.sowNo) continue;
+    if (normalizeSowNo(row[0]) !== sowNo) continue;
     var farrow = toDateString(row[1]), date = toDateString(row[2]);
     if (farrow ? farrow !== cycle.date : (!date || date < cycle.date || (cycle.nextDate && date >= cycle.nextDate))) continue;
     var count = Number(row[4]) || 0, kind = String(row[3] || '');
-    if (kind === '群編成') base = count;
-    else if (kind === '里子入') fosterIn += count;
-    else if (kind === '里子出') fosterOut += count;
+    if (kind === '群編成') {
+      base = count;
+      // 一覧の現在頭数は最新の群編成を起点とし、同じ分娩周期すべての入出・死亡を加減する。
+      groupDate = date;
+    } else if (kind === '里子入') adjust(date, count);
+    else if (kind === '里子出') adjust(date, -count);
     else if (kind === '死亡') {
-      deaths += count;
+      adjust(date, -count);
       var key = date + '|' + count;
       pairedDeaths[key] = (pairedDeaths[key] || 0) + 1;
     }
   }
-  var accidentSheet = ss.getSheetByName('ほ育事故');
-  var accidents = accidentSheet ? accidentSheet.getDataRange().getValues() : [];
   for (var a = 1; a < accidents.length; a++) {
-    var accident = accidents[a], accidentDate = toDateString(accident[1]);
-    if (normalizeSowNo(accident[0]) !== input.sowNo || accidentDate < cycle.date || (cycle.nextDate && accidentDate >= cycle.nextDate)) continue;
+    var accident = accidents[a];
+    if (normalizeSowNo(accident[0]) !== sowNo) continue;
+    var accidentDate = toDateString(accident[1]);
+    if (accidentDate < cycle.date || (cycle.nextDate && accidentDate >= cycle.nextDate)) continue;
     var accidentCount = Number(accident[2]) || 0, accidentKey = accidentDate + '|' + accidentCount;
     if (pairedDeaths[accidentKey] > 0) pairedDeaths[accidentKey]--;
-    else deaths += accidentCount;
+    else adjust(accidentDate, -accidentCount);
   }
-  var available = Math.max(0, base + fosterIn - fosterOut - deaths);
-  if (input.count > available) throw new Error(eventType + '頭数が記録上の残り' + available + '頭を超えています。群編成・里子・死亡の記録を確認してください');
-  return available;
+  if (daily) {
+    var remaining = base;
+    if (groupDate > since) since = groupDate;
+    // 取り消しによって元の移動日の行が消えた場合も、その日末の頭数を確認。
+    daily[since] = daily[since] || 0;
+    Object.keys(daily).sort().forEach(function(date) {
+      remaining += daily[date];
+      if (date >= since && remaining < 0) throw new Error('No.' + sowNo + ' の' + date + 'の頭数がマイナスになります。里子・死亡の記録を確認してください');
+    });
+  }
+  return Math.max(0, base + change);
 }
 
 /**

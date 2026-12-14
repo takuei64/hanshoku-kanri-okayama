@@ -101,7 +101,7 @@ var OfflineSync = {
     }
     if (!this.persist(op)) { App.toast('端末保存できませんでした。入力内容を残しています'); this.updateStatus(); return null; }
     this.callbacks[op.id] = handlers || {};
-    if (handlers && handlers.applyLocal) handlers.applyLocal();
+    if (handlers && handlers.applyLocal) handlers.applyLocal(op.id);
     if (App.commitLocalMutation && before) App.commitLocalMutation(op, before); else App.captureSnapshot();
     this.updateStatus(); setTimeout(function() { OfflineSync.process(); }, 0); return op.id;
   },
@@ -298,6 +298,11 @@ var OfflineSync = {
   },
   errorText: function(e) { return e && (e.message || String(e)) || '通信エラー'; },
   describeOperation: function(op) {
+    if (op.type === 'changeFosterTransfer' && op.args && op.args[1]) {
+      var previous = op.args[1], next = op.args[2];
+      return (next ? '里子の修正' : '里子の削除') + ' ' + previous[6] + ' No.' + previous[0] + ' → No.' +
+        previous[3] + '（' + previous[7] + '頭）' + (next ? ' 修正後 ' + next[6] + ' No.' + next[0] + ' → No.' + next[3] + '（' + next[7] + '頭）' : '');
+    }
     if (op.type === 'recordFosterTransfer' && op.args) return '里子移動 No.' + op.args[0] + ' → No.' + op.args[3] + '（' + op.args[7] + '頭）';
     if (op.type === 'batchUpsertSowMaster') return '母豚マスター一括登録';
     var newLabels = {saveSemenMakers:'精液メーカー設定',recordMatingPlan:'種付予定',deleteMatingPlan:'種付予定取消',recordNursingGroup:'哺乳群編成',recordNursingEvent:'哺乳記録',recordNursingWeaning:'哺乳終了・離乳',upsertSowMaster:'母豚マスター'};

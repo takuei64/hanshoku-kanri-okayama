@@ -785,6 +785,14 @@ body {
   padding-top: 5px; margin-bottom: 8px; line-height: 1.45;
 }
 .nursing-event-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nursing-event-edit {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; margin: 3px 0;
+  font: inherit; font-size: 13px; text-align: left; padding: 5px 8px; border: 1px solid #e3d0ec;
+  border-radius: 8px; background: #fcf8ff; color: var(--text); cursor: pointer;
+}
+.nursing-event-edit span { min-width: 0; overflow-wrap: anywhere; }
+.nursing-event-edit b { color: #701b91; flex-shrink: 0; margin-left: auto; font-size: 12px; }
+.nursing-events summary { padding: 8px 0; font-size: 13px; color: var(--primary); cursor: pointer; }
 
 .nursing-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .n-btn {
@@ -810,6 +818,13 @@ body {
 #nursing-foster-modal .modal-title { font-size: 17px; padding: 0 26px; margin-bottom: 10px; }
 #nursing-foster-modal .modal-close { top: 2px; right: 4px; }
 #nursing-foster-modal .form-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+#nursing-foster-modal [hidden] { display: none; }
+#nf-original { text-align: center; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; margin-bottom: 9px; }
+#nf-original small { display: block; font-weight: normal; color: var(--text-sub); }
+#nf-delete { color: #b3261e; }
+#nursing-foster-modal #nf-delete[aria-pressed="true"], #nf-submit.nf-delete-submit:enabled {
+  background: #b3261e; border-color: #b3261e; color: white;
+}
 #nursing-foster-modal .form-group { min-width: 0; margin-bottom: 10px; }
 #nf-date { min-width: 0; padding-inline: 6px; }
 .nf-note { font-size: 13px; color: #582076; margin: 8px 0 10px; line-height: 1.4; }

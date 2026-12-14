@@ -48,11 +48,12 @@ function screens({ failSave = false, saved = new Map() } = {}) {
     queue: [],
     enqueueDurably(type, args, handlers = {}, meta) {
       if (failSave) return null;
+      if (handlers.validateLocal && !handlers.validateLocal()) return null;
       const op = { id: `operation-${this.queue.length + 1}`, type, args: copy(args), state: 'pending' };
       if (meta) op.meta = copy(meta);
       this.queue.push(op);
       saved.set('queue', JSON.stringify(this.queue));
-      if (handlers.applyLocal) handlers.applyLocal();
+      if (handlers.applyLocal) handlers.applyLocal(op.id);
       saved.set('snapshot', JSON.stringify(snapshot()));
       return op.id;
     }
@@ -366,6 +367,164 @@ test('nursing group, two-sided foster, death and independent weaning are durable
   assert.deepEqual(restarted.c.OfflineSync.queue[1].args, ['43', '2026-10-02', '1003', '42', '2026-10-01', '1002', '2026-10-09', 2, 'foster']);
   assert.equal(restarted.c.OfflineSync.queue[2].args[6], '');
   assert.equal(restarted.c.Farrowing.accidentList[0].weightKg, '');
+});
+
+async function recordedPair(count = 2) {
+  const env = pairedNursing();
+  const { Nursing } = env.c;
+  Nursing.openFosterModal('42');
+  Nursing.selectFosterPen('1003');
+  env.fill({ 'nf-date': '2026-10-08', 'nf-count': count, 'nf-memo': '小さい子' });
+  await Nursing.submitFoster();
+  return screens({ saved: env.saved });
+}
+
+test('an older transfer remains available when subsequent losses fill the recent-history limit', async () => {
+  const env = await recordedPair();
+  const { Nursing, OfflineSync } = env.c;
+  const to = Nursing.findItem('43');
+  to.liveBorn = 15;
+  to.totalBorn = 16;
+  for (let i = 0; i < 13; i++) Nursing.applyDeathLocal('43', '2026-10-09', 1, '圧死', '', to.farrowDate);
+  assert.equal(to.currentCount, 4);
+  assert.equal(to.events.filter(event => event.kind === '死亡').length, 12);
+  assert.equal(to.events.at(-1).transferId, OfflineSync.queue[0].id);
+  Nursing.openFosterEdit('42', 0);
+  assert.ok(Nursing.fosterEdit);
+  Nursing.toggleFosterDelete(true);
+  await Nursing.submitFoster();
+  assert.equal(to.currentCount, 2);
+  assert.equal(to.deaths, 13);
+  assert.equal(to.events.some(event => event.kind === '里子入'), false);
+});
+
+test('correcting all transferred piglets from the source and deleting from the receiver preserves subsequent deaths', async () => {
+  const env = await recordedPair(11);
+  const { Nursing, OfflineSync } = env.c;
+  const from = Nursing.findItem('42'), to = Nursing.findItem('43');
+  const create = OfflineSync.queue[0];
+  assert.equal(from.currentCount, 0);
+  assert.equal(from.events[0].transferId, create.id);
+  assert.equal(to.events[0].transferId, create.id);
+  Nursing.applyDeathLocal('43', '2026-10-09', 2, '圧死', '', to.farrowDate);
+  Nursing.openFosterEdit('42', 0);
+  assert.ok(Nursing.fosterEdit);
+  env.fill({ 'nf-count': 4, 'nf-memo': '訂正' });
+  await Nursing.submitFoster();
+  const edit = OfflineSync.queue[1];
+  const corrected = [...create.args.slice(0, 7), 4, '訂正'];
+  assert.equal(edit.type, 'changeFosterTransfer');
+  assert.deepEqual(edit.args, [create.id, create.args, corrected]);
+  assert.equal(from.currentCount, 7);
+  assert.equal(to.currentCount, 10);
+  assert.equal(from.events[0].transferId, edit.id);
+  const index = to.events.findIndex(event => event.kind === '里子入');
+  assert.equal(to.events[index].transferId, edit.id);
+  Nursing.openFosterEdit('43', index);
+  Nursing.toggleFosterDelete();
+  await Nursing.submitFoster();
+  assert.deepEqual(OfflineSync.queue[2].args, [edit.id, corrected, null]);
+  assert.equal(from.currentCount, 11);
+  assert.equal(to.currentCount, 6);
+  assert.deepEqual(copy(from.events), []);
+  assert.equal(to.events.length, 1);
+  assert.equal(to.events[0].kind, '死亡');
+});
+
+test('identical same-day transfers remain individually selectable by ID, even after an offline restart', async () => {
+  const first = await recordedPair();
+  first.c.Nursing.openFosterModal('42');
+  first.c.Nursing.selectFosterPen('1003');
+  first.fill({ 'nf-date': '2026-10-08', 'nf-count': 2, 'nf-memo': '小さい子' });
+  await first.c.Nursing.submitFoster();
+  const env = screens({ saved: first.saved });
+  const { Nursing, OfflineSync } = env.c;
+  const [old, recent] = OfflineSync.queue;
+  assert.deepEqual(old.args, recent.args);
+  const source = Nursing.findItem('42');
+  Nursing.openFosterEdit('42', source.events.findIndex(event => event.transferId === old.id));
+  Nursing.toggleFosterDelete();
+  await Nursing.submitFoster();
+  assert.deepEqual(OfflineSync.queue[2].args, [old.id, old.args, null]);
+  for (const sow of Nursing.list) assert.deepEqual(copy(sow.events.map(event => event.transferId)), [recent.id]);
+  assert.equal(source.currentCount, 9);
+  assert.equal(Nursing.findItem('43').currentCount, 10);
+});
+
+test('a unique pre-ID pair can be corrected but single-sided and ambiguous histories are never guessed', async () => {
+  for (const scenario of ['unique', 'missing', 'duplicate', 'mismatched memo', 'mixed IDs', 'unsynced v14 creation', 'refresh pending']) {
+    const env = await recordedPair();
+    const { Nursing, OfflineSync } = env.c;
+    const [from, to] = Nursing.list;
+    const original = OfflineSync.queue[0].args;
+    if (scenario !== 'unsynced v14 creation') OfflineSync.queue = [];
+    if (scenario === 'refresh pending') OfflineSync.needsRefresh = true;
+    delete from.events[0].transferId;
+    delete to.events[0].transferId;
+    if (scenario === 'missing') to.events = [];
+    if (scenario === 'duplicate') for (const item of [from, to]) item.events.push(copy(item.events[0]));
+    if (scenario === 'mismatched memo') to.events[0].memo += '別記録';
+    if (scenario === 'mixed IDs') to.events[0].transferId = 'other-transfer';
+    const before = env.snapshot();
+    Nursing.openFosterEdit('42', 0);
+    if (scenario !== 'unique') {
+      assert.equal(Nursing.fosterEdit, null, scenario);
+      assert.deepEqual(env.snapshot(), before, scenario);
+      assert.equal(OfflineSync.queue.length, scenario === 'unsynced v14 creation' ? 1 : 0, scenario);
+      continue;
+    }
+    assert.ok(Nursing.fosterEdit);
+    env.fill({ 'nf-count': 3 });
+    await Nursing.submitFoster();
+    const updated = original.slice();
+    updated[7] = 3;
+    assert.deepEqual(OfflineSync.queue[0].args, ['', original, updated]);
+    assert.equal(from.currentCount, 8);
+    assert.equal(to.currentCount, 11);
+  }
+});
+
+test('stale, impossible, or unsaved corrections do not alter either record', async () => {
+  for (const scenario of ['other edit', 'weaned', 'prior to birth', 'excess', 'old recipient needs piglets', 'storage']) {
+    const env = await recordedPair();
+    const { Nursing, OfflineSync } = env.c;
+    const to = Nursing.findItem('43');
+    if (scenario === 'old recipient needs piglets') Nursing.applyDeathLocal('43', '2026-10-09', 9, '圧死', '', to.farrowDate);
+    Nursing.openFosterEdit('43', to.events.findIndex(event => event.kind === '里子入'));
+    assert.ok(Nursing.fosterEdit, scenario);
+    env.fill({ 'nf-count': 3 });
+    if (scenario === 'other edit') to.events[0].transferId = 'changed-during-edit';
+    if (scenario === 'weaned') to.weaning = { date: '2026-10-09' };
+    if (scenario === 'prior to birth') env.fill({ 'nf-date': '2026-10-01' });
+    if (scenario === 'excess') env.fill({ 'nf-count': 12 });
+    if (scenario === 'old recipient needs piglets') Nursing.toggleFosterDelete();
+    if (scenario === 'storage') OfflineSync.enqueueDurably = () => null;
+    const before = env.snapshot();
+    await Nursing.submitFoster();
+    assert.deepEqual(env.snapshot(), before, scenario);
+    assert.equal(OfflineSync.queue.length, 1, scenario);
+    assert.equal(env.hidden.length, 0, scenario);
+  }
+});
+
+test('a competing edit in another tab before the local queue write cancels a stale delete on both cards', async () => {
+  const env = await recordedPair();
+  const { Nursing, OfflineSync } = env.c;
+  Nursing.openFosterEdit('43', 0);
+  Nursing.toggleFosterDelete();
+  const enqueue = OfflineSync.enqueueDurably;
+  let competing;
+  OfflineSync.enqueueDurably = function(...args) {
+    // Model prepareLocalMutation loading both updated records from a newer snapshot.
+    for (const sow of Nursing.list) sow.events[0].transferId = 'other-tab';
+    competing = env.snapshot();
+    return enqueue.apply(this, args);
+  };
+  await Nursing.submitFoster();
+  assert.ok(competing);
+  assert.deepEqual(env.snapshot(), competing);
+  assert.equal(OfflineSync.queue.length, 1);
+  assert.equal(env.hidden.length, 0);
 });
 
 test('re-entering a transfer on the receiving card after restart warns before counting it twice', async () => {
