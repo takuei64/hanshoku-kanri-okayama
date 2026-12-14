@@ -247,7 +247,6 @@
         <button class="submit-btn" style="background:#d93025" onclick="SowLocation.actionMating()">種付登録</button>
         <button class="submit-btn" style="background:var(--danger)" onclick="SowLocation.actionAbortion()">流産</button>
         <button class="submit-btn" style="background:var(--success)" onclick="SowLocation.actionFarrowing()">分娩登録</button>
-        <button class="submit-btn" style="background:#1a73e8" onclick="SowLocation.actionNursingGroup()">哺乳・群編成</button>
         <button class="submit-btn" style="background:#0d904f" onclick="SowLocation.actionWeaning()">離乳登録（21日齢）</button>
         <button class="submit-btn" style="background:#9b59b6" onclick="SowLocation.actionPenTask()">ペン作業記録</button>
         <button class="submit-btn" style="background:var(--danger)" onclick="SowLocation.actionDeath()">死亡登録</button>
@@ -505,7 +504,11 @@
       </div>
     </div>
     <div class="form-group">
-      <label>メモ（移動元/先など）</label>
+      <label id="nf-pen-label">移動元ペン（任意）</label>
+      <div class="choice-chips" id="nf-pen-chips" role="group" aria-labelledby="nf-pen-label"></div>
+    </div>
+    <div class="form-group">
+      <label for="nf-memo">メモ</label>
       <input type="text" id="nf-memo" placeholder="任意">
     </div>
     <button class="submit-btn" style="background:#7b1fa2" onclick="Nursing.submitFoster()">里子を記録</button>
