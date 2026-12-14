@@ -8,6 +8,7 @@ var Nursing = {
   selectedFarrowDate: '',
   selectedSize: '',
   selectedFosterType: '里子入',
+  selectedFosterPen: '',
 
   switchSubTab: function(tab) {
     Nursing.activeSubTab = tab === 'nursing' ? 'nursing' : 'schedule';
@@ -181,7 +182,7 @@ var Nursing = {
       var ageText = it.ageDays + '日齢' + (it.ageDays >= 20 && !it.weaning ? ' 離乳目安' : '');
       var sizeBadge = it.sizeClass
         ? '<span class="nursing-badge nursing-badge-size-' + (it.sizeClass === '大' ? 'l' : it.sizeClass === '中' ? 'm' : 's') + '">サイズ:' + Nursing.esc(it.sizeClass) + '</span>'
-        : '<span class="nursing-badge nursing-badge-unset">群編成未</span>';
+        : '';
       var weanBadge = it.weaning
         ? '<span class="nursing-badge nursing-badge-done">離乳済 ' + Nursing.esc((it.weaning.date || '').slice(5)) + '（' + it.weaning.weaned + '頭）</span>'
         : '';
@@ -223,7 +224,6 @@ var Nursing = {
       }
 
       html += '<div class="nursing-actions">';
-      html += '<button class="n-btn n-btn-group" onclick="Nursing.openGroupModal(\'' + Nursing.esc(it.sowNo) + '\')">' + (it.groupCount !== null ? '群編成修正' : '群編成') + '</button>';
       html += '<button class="n-btn n-btn-foster" onclick="Nursing.openFosterModal(\'' + Nursing.esc(it.sowNo) + '\')">里子</button>';
       html += '<button class="n-btn n-btn-death" onclick="Nursing.openDeathModal(\'' + Nursing.esc(it.sowNo) + '\')">死亡</button>';
       html += '<button class="n-btn n-btn-wean" onclick="Nursing.openWeaningModal(\'' + Nursing.esc(it.sowNo) + '\')">離乳</button>';
@@ -257,7 +257,7 @@ var Nursing = {
 
   validateLossCount: function(item, count, label) {
     if (count > Number(item.currentCount)) {
-      App.toast(label + '頭数が記録上の残り' + item.currentCount + '頭を超えています。群編成・里子・死亡の記録を確認してください');
+      App.toast(label + '頭数が記録上の残り' + item.currentCount + '頭を超えています。開始頭数・里子・死亡の記録を確認してください');
       return false;
     }
     return true;
@@ -327,19 +327,39 @@ var Nursing = {
     var it = Nursing.findItem(sowNo);
     Nursing.selectedSow = String(sowNo);
     Nursing.selectedFarrowDate = it ? (it.farrowDate || '') : '';
-    document.getElementById('nf-sow-label').textContent = 'No.' + sowNo;
+    var ownPen = it ? String(Nursing.currentLocation(it).penNo || '') : '';
+    document.getElementById('nf-sow-label').textContent = 'No.' + sowNo + (ownPen ? '（' + ownPen + '）' : '');
     App.setDateDefault('nf-date');
     document.getElementById('nf-count').value = '';
     document.getElementById('nf-memo').value = '';
+    Nursing.selectedFosterPen = '';
+    var pens = '';
+    for (var pen = 1001; pen <= 1011; pen++) {
+      pens += '<button type="button" data-pen="' + pen + '" aria-pressed="false"' +
+        (String(pen) === ownPen ? ' disabled' : '') +
+        ' onclick="Nursing.selectFosterPen(this.dataset.pen)">' + pen + '</button>';
+    }
+    document.getElementById('nf-pen-chips').innerHTML = pens;
     Nursing.selectFosterType('里子入');
     App.showModal('nursing-foster-modal');
   },
 
   selectFosterType: function(type) {
+    if (type !== Nursing.selectedFosterType) Nursing.selectFosterPen('');
     Nursing.selectedFosterType = type;
+    document.getElementById('nf-pen-label').textContent = type === '里子入' ? '移動元ペン（任意）' : '移動先ペン（任意）';
     var btns = document.querySelectorAll('#nf-type-chips button');
     for (var i = 0; i < btns.length; i++) {
       btns[i].classList.toggle('selected', btns[i].dataset.val === type);
+      btns[i].setAttribute('aria-pressed', String(btns[i].dataset.val === type));
+    }
+  },
+
+  selectFosterPen: function(pen) {
+    Nursing.selectedFosterPen = Nursing.selectedFosterPen === pen ? '' : pen;
+    var buttons = document.querySelectorAll('#nf-pen-chips button');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed', String(buttons[i].dataset.pen === Nursing.selectedFosterPen));
     }
   },
 
@@ -357,6 +377,14 @@ var Nursing = {
     if (type !== '里子入' && type !== '里子出') { App.toast('里子の入・出を選んでください'); return; }
     var item = Nursing.validateEntryCycle(sowNo, farrowDate, dateStr);
     if (!item || (type === '里子出' && !Nursing.validateLossCount(item, count, '里子出'))) return;
+    var pen = Nursing.selectedFosterPen;
+    if (pen) {
+      if (pen === String(Nursing.currentLocation(item).penNo)) {
+        App.toast('現在のペンと別のペンを選んでください');
+        return;
+      }
+      memo = (type === '里子入' ? '移動元：' : '移動先：') + pen + (memo ? '　' + memo : '');
+    }
     if (!await OfflineSync.enqueueDurably('recordNursingEvent', [sowNo, farrowDate, dateStr, type, count, '', '', memo], { applyLocal: function() {
     var it = Nursing.findItem(sowNo);
     if (it && it.farrowDate === farrowDate) {
