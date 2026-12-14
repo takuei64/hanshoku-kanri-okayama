@@ -146,6 +146,11 @@
         <input type="text" id="nursing-search" placeholder="母豚No・ペン検索" oninput="Nursing.render()">
       </div>
       <div id="nursing-list"></div>
+      <details id="nursing-weaned" hidden ontoggle="Nursing.renderWeaned()">
+        <summary>離乳済みの履歴</summary>
+        <p>直近45日以内に分娩した母豚の記録です。</p>
+        <div id="nursing-weaned-list"></div>
+      </details>
     </div>
   </div>
 
@@ -532,6 +537,45 @@
       </div>
     </div>
     <button id="nf-submit" type="button" class="submit-btn" disabled onclick="Nursing.submitFoster()">両方に登録する</button>
+  </div>
+</div>
+
+<!-- 哺乳履歴の訂正 -->
+<div class="modal-overlay" id="nursing-history-modal">
+  <div class="modal-content" style="position:relative">
+    <button class="modal-close" aria-label="閉じる" onclick="Nursing.closeHistory()">&times;</button>
+    <div class="modal-title" id="nh-title"></div>
+    <div id="nh-original"></div>
+    <div class="choice-chips" role="group" aria-label="履歴の操作">
+      <button type="button" id="nh-modify" onclick="Nursing.setHistoryDelete(false)">修正</button>
+      <button type="button" id="nh-delete" onclick="Nursing.setHistoryDelete(true)">削除</button>
+    </div>
+    <div id="nh-fields" oninput="Nursing.previewHistory()">
+      <div class="form-row">
+        <div class="form-group">
+          <label for="nh-date" id="nh-date-label">記録日</label>
+          <input type="date" id="nh-date">
+        </div>
+        <div class="form-group">
+          <label for="nh-count" id="nh-count-label">頭数</label>
+          <input type="number" id="nh-count" inputmode="numeric" min="0" step="1">
+        </div>
+      </div>
+      <div class="form-group" id="nh-cause-group">
+        <label for="nh-cause">死亡原因</label>
+        <select id="nh-cause"></select>
+      </div>
+      <div class="form-group" id="nh-deaths-group">
+        <label for="nh-deaths">哺乳中の死亡頭数（累計）</label>
+        <input type="number" id="nh-deaths" inputmode="numeric" min="0" step="1" placeholder="未記録">
+      </div>
+      <div class="form-group">
+        <label for="nh-memo">メモ</label>
+        <input type="text" id="nh-memo" placeholder="任意">
+      </div>
+    </div>
+    <div id="nh-preview" aria-live="polite"></div>
+    <button type="button" id="nh-submit" class="submit-btn" disabled onclick="Nursing.submitHistory()">修正する</button>
   </div>
 </div>
 

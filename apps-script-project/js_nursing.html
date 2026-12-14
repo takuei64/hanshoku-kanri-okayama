@@ -13,6 +13,8 @@ var Nursing = {
   fosterOwnPen: '',
   fosterSaving: false,
   fosterEdit: null,
+  historyEdit: null,
+  historySaving: false,
 
   switchSubTab: function(tab) {
     Nursing.activeSubTab = tab === 'nursing' ? 'nursing' : 'schedule';
@@ -63,7 +65,8 @@ var Nursing = {
     var base = item.groupCount !== null && item.groupCount !== undefined ? Number(item.groupCount) : Number(item.liveBorn);
     item.currentCount = Math.max(0, base + (Number(item.fosterIn) || 0) - (Number(item.fosterOut) || 0) - item.deaths);
     if (!item.events) item.events = [];
-    item.events.unshift({ date: dateStr, kind: '死亡', count: count, sizeClass: '', cause: cause || '', weightKg: '', memo: memo || '' });
+    item.events.unshift({ date: dateStr, kind: '死亡', deathSource: farrowDate ? 'both' : 'accident',
+      count: count, sizeClass: '', cause: cause || '', weightKg: '', memo: memo || '' });
     item.events.sort(function(a, b) { return (b.date || '').localeCompare(a.date || ''); });
     item.events = Nursing.recentEvents(item.events);
     Nursing.render();
@@ -73,6 +76,7 @@ var Nursing = {
     var item = Nursing.findItem(sowNo);
     if (!item || !dateStr || dateStr < item.farrowDate || (farrowDate && farrowDate !== item.farrowDate)) return;
     item.weaning = { date: dateStr, weaned: weaned, deaths: deaths, memo: memo || '' };
+    if (!farrowDate && !deaths) item.weaning.deathsBlank = true;
     Nursing.render();
   },
 
@@ -161,7 +165,7 @@ var Nursing = {
   // 里子の相手側の記録が直近12件から押し出されても、照合できるようにする。
   recentEvents: function(events) {
     return events.filter(function(ev, index) {
-      return index < 12 || ev.transferId || (/^里子[出入]$/.test(ev.kind) && /^移動[元先]：\d+（No\./.test(ev.memo));
+      return index < 12 || ev.kind === '死亡' || ev.transferId || (/^里子[出入]$/.test(ev.kind) && /^移動[元先]：\d+（No\./.test(ev.memo));
     });
   },
 
@@ -171,6 +175,7 @@ var Nursing = {
     if (ev.kind === '群編成' && ev.sizeClass) label += '(' + ev.sizeClass + ')';
     else if (ev.cause) label += ' ' + ev.cause;
     if (ev.memo) label += '・' + ev.memo;
+    if (ev.kind === '死亡') return Nursing.historyButton(item, index, label);
     if ((ev.kind === '里子出' || ev.kind === '里子入') &&
         (ev.transferId || /^移動[元先]：\d+（No\./.test(ev.memo))) {
       return '<button type="button" class="nursing-event-edit" data-sow="' + Nursing.esc(item.sowNo) +
@@ -189,8 +194,41 @@ var Nursing = {
     details.lastElementChild.innerHTML = html;
   },
 
+  historyButton: function(item, index, label) {
+    var death = index >= 0;
+    return '<button type="button" class="nursing-history-button nursing-' + (death ? 'death' : 'weaning') +
+      '-edit" data-sow="' + Nursing.esc(item.sowNo) + '" onclick="Nursing.openRecordEdit(this.dataset.sow,\'' +
+      (death ? '死亡' : '離乳') + '\',' + index + ')"><span>' + Nursing.esc(label) + '</span><b>修正・削除</b></button>';
+  },
+
+  // 表示を開いたときだけ履歴を組み立てる。哺乳中の一覧・件数に離乳済みを含めない。
+  renderWeaned: function() {
+    var panel = document.getElementById('nursing-weaned');
+    if (!panel) return;
+    panel.hidden = !Nursing.list.some(function(it) { return it.weaning; });
+    if (!panel.open || panel.hidden) return;
+    var search = document.getElementById('nursing-search');
+    var query = (search && search.value || '').trim();
+    var html = '';
+    Nursing.list.filter(function(it) {
+      return it.weaning && (!query || String(it.sowNo).includes(query) || String(Nursing.currentLocation(it).penNo).includes(query));
+    }).sort(function(a, b) { return b.weaning.date.localeCompare(a.weaning.date); }).forEach(function(it) {
+      var w = it.weaning;
+      html += '<div class="card"><div class="nursing-history-title"><b>No.' + Nursing.esc(it.sowNo) +
+        '</b><small>分娩 ' + Nursing.esc(it.farrowDate) + '</small></div>';
+      html += Nursing.historyButton(it, -1, w.date.slice(5) + ' 離乳 ' + w.weaned + '頭' +
+        (w.deathsBlank ? '' : '・死亡 ' + w.deaths + '頭') + (w.memo ? '・' + w.memo : ''));
+      (it.events || []).forEach(function(ev, i) {
+        if (ev.kind === '死亡') html += Nursing.eventLine(it, i);
+      });
+      html += '</div>';
+    });
+    document.getElementById('nursing-weaned-list').innerHTML = html || '<p>該当する離乳記録がありません</p>';
+  },
+
   render: function() {
     Nursing.updateSubTabBadge();
+    Nursing.renderWeaned();
     var container = document.getElementById('nursing-list');
     if (!container) return;
 
@@ -260,6 +298,257 @@ var Nursing = {
       html += '</div>';
     }
     container.innerHTML = html;
+  },
+
+  // 履歴の位置は並べ替えで変わるため、保存前に元の値をもう一度照合する。
+  deathValues: function(ev) {
+    var record = { date: ev.date, count: Number(ev.count), cause: ev.cause || '',
+      weightKg: ev.weightKg == null ? '' : ev.weightKg, memo: ev.memo || '' };
+    if (ev.deathSource) record.deathSource = ev.deathSource;
+    return record;
+  },
+
+  weaningValues: function(w) {
+    return w && { date: w.date, weaned: Number(w.weaned), deaths: Number(w.deaths || 0),
+      memo: w.memo || '', deathsBlank: !!w.deathsBlank };
+  },
+
+  sameDeath: function(a, b) {
+    return a.date === b.date && Number(a.count) === b.count && (a.cause || '') === b.cause &&
+      (a.weightKg == null ? '' : a.weightKg) === b.weightKg && (a.memo || '') === b.memo;
+  },
+
+  deathIndex: function(item, record) {
+    var match = -1;
+    for (var i = 0; i < (item.events || []).length; i++) {
+      var ev = item.events[i];
+      if (ev.kind !== '死亡' || !Nursing.sameDeath(ev, record)) continue;
+      if (match !== -1) return -2;
+      match = i;
+    }
+    return match;
+  },
+
+  historyText: function(death, rec) {
+    return rec.date + '　' + (death ? '死亡 ' + rec.count + '頭 ' + rec.cause :
+      '離乳 ' + rec.weaned + '頭・死亡 ' + (rec.deathsBlank ? '未記録' : rec.deaths + '頭')) +
+      (rec.memo ? '　' + rec.memo : '');
+  },
+
+  openRecordEdit: function(sowNo, kind, index, deleting) {
+    if (Nursing.historySaving) return;
+    var item = Nursing.findItem(sowNo), death = kind === '死亡';
+    var row = item && (death ? (item.events || [])[index] : item.weaning);
+    if (!row || (death && row.kind !== kind)) return App.toast('履歴を更新してもう一度お試しください');
+    var previous = death ? Nursing.deathValues(row) : Nursing.weaningValues(row);
+    Nursing.historyEdit = {
+      sowNo: String(sowNo), birth: item.farrowDate, death: death, previous: previous,
+      weaning: Nursing.weaningValues(item.weaning), deaths: item.deaths, remaining: item.currentCount,
+      area: Nursing.currentLocation(item).area
+    };
+    document.getElementById('nh-title').textContent = 'No.' + sowNo + '　' + kind + '記録';
+    document.getElementById('nh-original').textContent = '分娩 ' + item.farrowDate + '\n' + Nursing.historyText(death, previous);
+    document.getElementById('nh-date-label').textContent = kind + '日';
+    document.getElementById('nh-count-label').textContent = kind + '頭数';
+    var date = document.getElementById('nh-date');
+    date.min = item.farrowDate;
+    date.max = death && item.weaning && item.weaning.date < App.today() ? item.weaning.date : App.today();
+    date.value = previous.date;
+    var count = document.getElementById('nh-count');
+    count.min = death ? 1 : 0;
+    count.value = death ? previous.count : previous.weaned;
+    document.getElementById('nh-cause-group').hidden = !death;
+    document.getElementById('nh-deaths-group').hidden = death;
+    if (death) {
+      var cause = document.getElementById('nh-cause');
+      cause.innerHTML = '<option value="">未記録</option>' + document.getElementById('nd-cause').innerHTML;
+      cause.value = previous.cause;
+      if (cause.selectedIndex < 0) cause.add(new Option(previous.cause, previous.cause, true, true));
+    } else document.getElementById('nh-deaths').value = previous.deathsBlank ? '' : previous.deaths;
+    document.getElementById('nh-memo').value = previous.memo;
+    Nursing.setHistoryDelete(!!deleting);
+    App.showModal('nursing-history-modal');
+  },
+
+  closeHistory: function() {
+    if (Nursing.historySaving) return;
+    Nursing.historyEdit = null;
+    App.hideModal('nursing-history-modal');
+  },
+
+  setHistoryDelete: function(deleting) {
+    var edit = Nursing.historyEdit;
+    if (!edit || Nursing.historySaving) return;
+    edit.deleting = deleting;
+    document.getElementById('nh-modify').setAttribute('aria-pressed', String(!deleting));
+    document.getElementById('nh-delete').setAttribute('aria-pressed', String(deleting));
+    document.getElementById('nh-fields').hidden = deleting;
+    var button = document.getElementById('nh-submit');
+    button.textContent = (edit.death ? '死亡' : '離乳') + '記録を' + (deleting ? '削除' : '修正') + 'する';
+    button.classList.toggle('delete', deleting);
+    Nursing.previewHistory();
+  },
+
+  readReplacement: function(edit) {
+    if (edit.deleting) return null;
+    var date = document.getElementById('nh-date').value;
+    var count = document.getElementById('nh-count').value;
+    var n = count === '' ? NaN : Number(count);
+    var memo = document.getElementById('nh-memo').value.trim();
+    if (edit.death) return Object.assign({}, edit.previous, {
+      date: date, count: n, memo: memo, cause: document.getElementById('nh-cause').value
+    });
+    var deaths = document.getElementById('nh-deaths');
+    return { date: date, weaned: n, deaths: deaths.validity.badInput ? NaN : Number(deaths.value),
+      memo: memo, deathsBlank: deaths.value === '' };
+  },
+
+  historyError: function(edit, next) {
+    var item = Nursing.findItem(edit.sowNo), prev = edit.previous, w = edit.weaning;
+    var stale = '元の記録が変わっています。履歴を開き直してください';
+    if (!item || item.farrowDate !== edit.birth || item.deaths !== edit.deaths || item.currentCount !== edit.remaining ||
+        Nursing.currentLocation(item).area !== edit.area ||
+        JSON.stringify(Nursing.weaningValues(item.weaning)) !== JSON.stringify(w)) return stale;
+    if (next) {
+      if (!next.date || next.date < edit.birth || next.date > App.today()) return '分娩日から今日までの日付を指定してください';
+      if (/^\s*=/.test(next.memo)) return 'メモの先頭に「=」は使えません';
+    }
+    if (edit.death) {
+      var index = Nursing.deathIndex(item, prev);
+      if (index === -2) return '同じ死亡記録が複数あります。台帳で対象をご確認ください';
+      if (index < 0 || item.events[index].deathSource !== prev.deathSource) return stale;
+      if (next) {
+        if (!Number.isSafeInteger(next.count) || next.count < 1) return '死亡頭数は1頭以上の整数を入力してください';
+        if (w && next.date > w.date) return '死亡日は離乳日以前を指定してください';
+        if (item.events.some(function(ev, i) { return i !== index && ev.kind === '死亡' && Nursing.sameDeath(ev, next); }))
+          return '同じ死亡記録がすでにあります';
+      }
+      var remaining = edit.remaining + prev.count - (next ? next.count : 0);
+      if (remaining < 0 || item.deaths < prev.count) return '哺乳頭数を超えています。元の頭数を確認してください';
+      if (w && remaining < w.weaned) return '訂正後の頭数が離乳頭数を下回ります。離乳記録を確認してください';
+      if (w && !w.deathsBlank && w.deaths !== item.deaths) return '離乳時の死亡累計と履歴が一致しません。離乳記録を確認してください';
+    } else if (next) {
+      if (!Number.isSafeInteger(next.weaned) || next.weaned < 0 || !Number.isSafeInteger(next.deaths) || next.deaths < 0)
+        return '離乳・死亡頭数は0以上の整数を入力してください';
+      if (prev.date !== next.date && (item.events || []).some(function(ev) {
+        return /^(死亡|里子入|里子出)$/.test(ev.kind) && ev.date > next.date;
+      })) return '離乳日より後に里子・死亡の記録があります';
+    }
+    return '';
+  },
+
+  previewHistory: function() {
+    var edit = Nursing.historyEdit;
+    if (!edit) return;
+    var next = Nursing.readReplacement(edit), prev = edit.previous;
+    var error = Nursing.historyError(edit, next);
+    var changed = JSON.stringify(prev) !== JSON.stringify(next);
+    var summary = '';
+    if (edit.death) {
+      var delta = (next ? next.count : 0) - prev.count;
+      summary = '死亡累計 ' + edit.deaths + ' → ' + (edit.deaths + delta) + '頭';
+      if (!edit.weaning) summary += '　哺乳中 ' + edit.remaining + ' → ' + (edit.remaining - delta) + '頭';
+      else if (delta) summary += edit.weaning.deathsBlank ? '\n離乳時の死亡欄は空欄のままです' : '\n離乳記録の死亡累計も更新します';
+    } else if (!next) {
+      summary = '母豚のペンと移動記録は残ります。\n' + (edit.area === '分娩舎' ?
+        '哺乳中の一覧に戻ります。' : '分娩舎にいないため、哺乳中の一覧には戻りません。');
+    } else {
+      summary = '離乳 ' + prev.weaned + ' → ' + next.weaned + '頭';
+      if (prev.date !== next.date) summary += '\n同時に登録した離乳移動がある場合、移動日も修正します。';
+      if (next.weaned > edit.remaining) summary += '\n推定哺乳頭数（' + edit.remaining + '頭）を超えています。実際の頭数をご確認ください。';
+    }
+    var preview = document.getElementById('nh-preview');
+    preview.textContent = error || (changed ? summary : '修正したい項目を変更してください');
+    preview.classList.toggle('error', !!error);
+    document.getElementById('nh-submit').disabled = !!error || !changed || Nursing.historySaving;
+    return !error && changed ? { next: next, summary: summary } : null;
+  },
+
+  updateWeaningCard: function(sowNo, before, after) {
+    if (!before || typeof SowCard === 'undefined' || !SowCard.loadCached) return;
+    var card = SowCard.loadCached(sowNo);
+    if (!card || !card.timeline) return;
+    var rows = card.timeline.filter(function(ev) { return ev.event === '離乳' && ev.date === before.date; });
+    if (rows.length !== 1 || Number(rows[0]._weaned) !== before.weaned || Number(rows[0]._deaths || 0) !== before.deaths) return;
+    var baseline = JSON.parse(JSON.stringify(card));
+    if (after) {
+      Object.assign(rows[0], { date: after.date, _weaned: after.weaned, _deaths: after.deaths,
+        detail: '離乳頭数:' + after.weaned + ' 死亡:' + (after.deathsBlank ? '未記録' : after.deaths) });
+    } else card.timeline.splice(card.timeline.indexOf(rows[0]), 1);
+    var moves = card.timeline.filter(function(ev) {
+      return ev.event === '繁殖管理' && ev.date === before.date && ev._status === '離乳' && ev._penNo && !ev._bt;
+    });
+    if (moves.length === 1) {
+      if (after) {
+        moves[0].date = after.date;
+        if (card.latestMoveDate === before.date) card.latestMoveDate = after.date;
+      } else {
+        moves[0]._status = '';
+        moves[0].detail = 'Pen ' + moves[0]._penNo;
+      }
+    }
+    SowCard.saveCached(sowNo, card, baseline);
+    if (App.currentPage === 'sowcard' && SowCard.currentData && String(SowCard.currentData.info.sowNo) === sowNo)
+      SowCard.render(SowCard.loadCached(sowNo));
+  },
+
+  applyHistory: function(edit, next) {
+    var item = Nursing.findItem(edit.sowNo), prev = edit.previous;
+    if (edit.death) {
+      var index = Nursing.deathIndex(item, prev);
+      if (next) Object.assign(item.events[index], next);
+      else item.events.splice(index, 1);
+      item.events.sort(function(a, b) { return b.date.localeCompare(a.date); });
+      var delta = (next ? next.count : 0) - prev.count;
+      item.deaths += delta;
+      item.currentCount -= delta;
+      if (delta && item.weaning && !item.weaning.deathsBlank) item.weaning.deaths += delta;
+      if (typeof Farrowing !== 'undefined' && Farrowing.accidentList && prev.deathSource !== 'nursing') {
+        var accidents = Farrowing.accidentList;
+        var hits = accidents.filter(function(a) { return String(a.sowNo) === edit.sowNo && Nursing.sameDeath(a, prev); });
+        if (hits.length === 1) {
+          if (next) Object.assign(hits[0], { date: next.date, cause: next.cause, count: next.count, memo: next.memo });
+          else accidents.splice(accidents.indexOf(hits[0]), 1);
+          accidents.sort(function(a, b) { return b.date.localeCompare(a.date); });
+        }
+      }
+    } else item.weaning = next;
+    Nursing.render();
+    if (App.currentPage === 'farrowing' && typeof Farrowing !== 'undefined' && Farrowing.renderAccidents) Farrowing.renderAccidents();
+    if (!edit.death || (edit.weaning && edit.weaning.deaths !== item.weaning.deaths))
+      Nursing.updateWeaningCard(edit.sowNo, edit.weaning, item.weaning);
+  },
+
+  submitHistory: async function() {
+    var edit = Nursing.historyEdit;
+    if (!edit || Nursing.historySaving) return;
+    var plan = Nursing.previewHistory();
+    if (!plan) return;
+    var action = (edit.death ? '死亡' : '離乳') + '記録を' + (plan.next ? '修正' : '削除');
+    var message = 'No.' + edit.sowNo + ' の' + action + 'しますか？\n' + Nursing.historyText(edit.death, edit.previous) +
+      (plan.next ? '\n→ ' + Nursing.historyText(edit.death, plan.next) : '') + '\n' + plan.summary;
+    if (!App.confirmAction(message)) return;
+    Nursing.historySaving = true;
+    document.getElementById('nh-submit').disabled = true;
+    try {
+      var saved = await OfflineSync.enqueueDurably(edit.death ? 'changeNursingDeath' : 'changeNursingWeaning',
+        [edit.sowNo, edit.birth, edit.previous, plan.next], {
+          validateLocal: function() {
+            var error = Nursing.historyError(edit, plan.next);
+            if (error) App.toast(error);
+            return !error;
+          },
+          applyLocal: function() { Nursing.applyHistory(edit, plan.next); },
+          onSuccess: function() { if (typeof SowCard !== 'undefined') SowCard.refreshIfVisible(edit.sowNo); }
+        });
+      if (!saved) return;
+      Nursing.historyEdit = null;
+      App.hideModal('nursing-history-modal');
+      App.toast('No.' + edit.sowNo + ' の' + action + 'しました');
+    } finally {
+      Nursing.historySaving = false;
+      if (Nursing.historyEdit) Nursing.previewHistory();
+    }
   },
 
   // === 群編成モーダル ===

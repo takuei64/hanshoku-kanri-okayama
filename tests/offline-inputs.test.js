@@ -387,7 +387,7 @@ test('an older transfer remains available when subsequent losses fill the recent
   to.totalBorn = 16;
   for (let i = 0; i < 13; i++) Nursing.applyDeathLocal('43', '2026-10-09', 1, '圧死', '', to.farrowDate);
   assert.equal(to.currentCount, 4);
-  assert.equal(to.events.filter(event => event.kind === '死亡').length, 12);
+  assert.equal(to.events.filter(event => event.kind === '死亡').length, 13, '訂正対象の死亡は直近12件より前でも残す');
   assert.equal(to.events.at(-1).transferId, OfflineSync.queue[0].id);
   Nursing.openFosterEdit('42', 0);
   assert.ok(Nursing.fosterEdit);
@@ -696,7 +696,7 @@ test('failed legacy death saves leave nursing counts intact; old weaning updates
   env.c.Weaning.selectedSow = '42';
   env.fill({ 'weaning-date': '2026-10-09', 'weaning-count': '10', 'weaning-pen': '6' });
   await env.c.Weaning.submit();
-  assert.deepEqual(copy(screens({ saved: env.saved }).c.Nursing.findItem('42').weaning), { date: '2026-10-09', weaned: 10, deaths: 0, memo: '' });
+  assert.deepEqual(copy(screens({ saved: env.saved }).c.Nursing.findItem('42').weaning), { date: '2026-10-09', weaned: 10, deaths: 0, deathsBlank: true, memo: '' });
 });
 
 test('retirement removes new lists and loading a snapshot does not replay an older plan over the removal', async () => {

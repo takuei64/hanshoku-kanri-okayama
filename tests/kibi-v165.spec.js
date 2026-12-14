@@ -650,6 +650,234 @@ test('哺乳の離乳記録は場所を変えず、既存の離乳・繁殖舎�
   } finally { await context.close(); }
 });
 
+async function submitHistory(page, accept = true) {
+  const modal = page.locator('#nursing-history-modal');
+  await expect(modal.locator('#nh-submit')).toBeEnabled();
+  const prompt = page.waitForEvent('dialog').then(async dialog => {
+    if (accept) await dialog.accept(); else await dialog.dismiss();
+    return dialog;
+  });
+  const [dialog] = await Promise.all([prompt, modal.locator('#nh-submit').click()]);
+  expect(dialog.type()).toBe('confirm');
+  expect(dialog.message()).toContain('902');
+  if (accept) await expect(modal).toBeHidden(); else await expect(modal).toBeVisible();
+}
+
+async function openWeanedHistory(page) {
+  await page.locator('[data-page="farrowing"]').click();
+  await page.locator('#farrow-subtab-nursing').click();
+  await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('');
+  await expect(nursingCard(page, '902')).toHaveCount(0);
+  const history = page.locator('#nursing-weaned');
+  if (!(await history.evaluate(el => el.open))) await history.locator(':scope > summary').click();
+  await expect(history.locator('.nursing-weaning-edit')).toBeVisible();
+  return history;
+}
+
+async function reloadedHistory(page, count) {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expectDurableCount(page, count);
+  const saved = await durableState(page);
+  for (const op of saved.queue) expect(saved.backgroundQueue.find(row => row.id === op.id)?.args).toEqual(op.args);
+  return saved;
+}
+
+test('圏外の死亡履歴で日付・頭数・原因・メモを訂正し、再起動後の削除でも哺乳頭数とほ育事故を一致させる', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await showNursing(page);
+    const card = nursingCard(page, '902'), modal = page.locator('#nursing-history-modal');
+    const previous = { date: recordDate, count: 2, cause: '圧死', memo: '初回', weightKg: '' };
+    const next = { date: '2026-12-09', count: 1, cause: '虚弱', memo: '訂正後', weightKg: '' };
+    await card.locator('.n-btn-death').click();
+    await page.locator('#nd-date').fill(previous.date);
+    await page.locator('#nd-count').fill('2');
+    await page.locator('#nd-cause').selectOption(previous.cause);
+    await page.locator('#nd-memo').fill(previous.memo);
+    await page.locator('#nursing-death-modal .submit-btn').click();
+    await expectDurableCount(page, 1);
+    await expect(card.locator('.ns-now')).toHaveText('10頭');
+    await card.locator('.nursing-death-edit').click();
+    await expect(modal.locator('#nh-date')).toHaveValue(previous.date);
+    await expect(modal.locator('#nh-count')).toHaveValue('2');
+    await expect(modal.locator('#nh-cause')).toHaveValue(previous.cause);
+    await expect(modal.locator('#nh-memo')).toHaveValue(previous.memo);
+    await expect(modal.locator('#nh-submit')).toBeDisabled();
+    await modal.locator('#nh-count').fill('13');
+    await expect(modal.locator('#nh-submit')).toBeDisabled();
+    await modal.locator('#nh-count').fill('1');
+    await modal.locator('#nh-cause').selectOption(next.cause);
+    await modal.locator('#nh-date').fill(next.date);
+    await modal.locator('#nh-memo').fill(next.memo);
+    await expect(modal.locator('#nh-preview')).toBeVisible();
+    expect(await modal.locator('.modal-content').evaluate(m => m.scrollWidth <= m.clientWidth)).toBe(true);
+    await submitHistory(page, false);
+    await expectDurableCount(page, 1);
+    expect((await durableState(page)).accidents).toMatchObject([{ sowNo: '902', ...previous }]);
+    await submitHistory(page);
+    await expectDurableCount(page, 2);
+    await expect(card.locator('.ns-now')).toHaveText('11頭');
+    const edited = await reloadedHistory(page, 2);
+    expect(edited.queue[1]).toMatchObject({ type: 'changeNursingDeath', args: ['902', '2026-12-01', previous, next] });
+    expect(edited.accidents).toMatchObject([{ sowNo: '902', ...next }]);
+    expect(edited.nursing[0]).toMatchObject({ deaths: 1, currentCount: 11, events: [{ kind: '死亡', ...next }] });
+    await showNursing(page);
+    await card.locator('.nursing-death-edit').click();
+    await modal.locator('#nh-delete').click();
+    await submitHistory(page);
+    await expectDurableCount(page, 3);
+    await expect(card.locator('.ns-now')).toHaveText('12頭');
+    const deleted = await reloadedHistory(page, 3);
+    expect(deleted.queue[2]).toMatchObject({ type: 'changeNursingDeath', args: ['902', '2026-12-01', next, null] });
+    expect(deleted.accidents).toEqual([]);
+    expect(deleted.nursing[0]).toMatchObject({ deaths: 0, currentCount: 12, events: [] });
+    await showNursing(page);
+    await expect(card.locator('.nursing-death-edit')).toHaveCount(0);
+    await card.locator('.n-btn-wean').click();
+    await expect(page.locator('#wean-count')).toHaveValue('12');
+    await expect(page.locator('#wean-deaths')).toHaveValue('0');
+  } finally { await context.close(); }
+});
+
+test('離乳済みの履歴から圏外で訂正し、削除すると分娩舎にいる母豚が哺乳中の一覧と件数に戻る', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await showNursing(page);
+    const modal = page.locator('#nursing-history-modal');
+    const previous = { date: recordDate, weaned: 10, deaths: 2, memo: '初回' };
+    const next = { date: '2026-12-10', weaned: 11, deaths: 1, memo: '訂正後' };
+    await nursingCard(page, '902').locator('.n-btn-wean').click();
+    await page.locator('#wean-date').fill(previous.date);
+    await page.locator('#wean-count').fill('10');
+    await page.locator('#wean-deaths').fill('2');
+    await page.locator('#wean-memo').fill(previous.memo);
+    await page.locator('#nursing-weaning-modal .submit-btn').click();
+    await expectDurableCount(page, 1);
+    await (await openWeanedHistory(page)).locator('.nursing-weaning-edit').click();
+    await expect(modal.locator('#nh-date')).toHaveValue(previous.date);
+    await expect(modal.locator('#nh-count')).toHaveValue('10');
+    await expect(modal.locator('#nh-deaths')).toHaveValue('2');
+    await expect(modal.locator('#nh-memo')).toHaveValue(previous.memo);
+    await expect(modal.locator('#nh-submit')).toBeDisabled();
+    await modal.locator('#nh-date').fill('2026-11-30');
+    await expect(modal.locator('#nh-submit')).toBeDisabled();
+    await modal.locator('#nh-date').fill(next.date);
+    await modal.locator('#nh-count').fill('11');
+    await modal.locator('#nh-deaths').fill('1');
+    await modal.locator('#nh-memo').fill(next.memo);
+    expect(await modal.locator('.modal-content').evaluate(m => m.scrollWidth <= m.clientWidth)).toBe(true);
+    await submitHistory(page);
+    await expectDurableCount(page, 2);
+    const edited = await reloadedHistory(page, 2);
+    expect(edited.queue[1]).toMatchObject({ type: 'changeNursingWeaning', args: ['902', '2026-12-01', previous, next] });
+    expect(edited.nursing[0].weaning).toMatchObject(next);
+    await (await openWeanedHistory(page)).locator('.nursing-weaning-edit').click();
+    await modal.locator('#nh-delete').click();
+    await submitHistory(page, false);
+    await expectDurableCount(page, 2);
+    expect((await durableState(page)).nursing[0].weaning).toMatchObject(next);
+    await submitHistory(page);
+    await expectDurableCount(page, 3);
+    await expect(nursingCard(page, '902')).toBeVisible();
+    const deleted = await reloadedHistory(page, 3);
+    expect(deleted.queue[2]).toMatchObject({ type: 'changeNursingWeaning', args: ['902', '2026-12-01', next, null] });
+    expect(deleted.nursing[0].weaning).toBeNull();
+    expect(deleted.locations.find(s => s.sowNo === '902')).toMatchObject({ penNo: '1002', area: '分娩舎' });
+    await showNursing(page);
+    await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('（1）');
+    await expect(page.locator('.nursing-weaning-edit')).toHaveCount(0);
+    await nursingCard(page, '902').locator('.n-btn-wean').click();
+    await expect(page.locator('#nursing-weaning-modal')).toBeVisible();
+  } finally { await context.close(); }
+});
+
+test('繁殖舎に移動済みの母豚は死亡訂正で離乳時の死亡累計だけが変わり、離乳を削除してもペンと哺乳中の件数は変わらない', async ({ browser }) => {
+  const data = structuredClone(snapshot);
+  const location = { penNo: '58', area: '繁殖舎', latestMoveDate: recordDate };
+  Object.assign(data.locationList.find(s => s.sowNo === '902'), location, { info: '離乳' });
+  const death = { date: '2026-12-05', count: 2, cause: '圧死', weightKg: 1.4, memo: '旧記録' };
+  const weaning = { date: recordDate, weaned: 10, deaths: 2, memo: '離乳済' };
+  data.accidentList.push({ sowNo: '902', ...death });
+  Object.assign(data.nursingList[0], {
+    ...location, weaning, deaths: 2, currentCount: 10,
+    events: [{ kind: '死亡', sizeClass: '', deathSource: 'both', ...death }]
+  });
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    const history = await openWeanedHistory(page);
+    const modal = page.locator('#nursing-history-modal');
+    await history.locator('.nursing-death-edit').click();
+    await modal.locator('#nh-count').fill('1');
+    await submitHistory(page);
+    await expectDurableCount(page, 1);
+    const edited = await reloadedHistory(page, 1);
+    expect(edited.nursing[0].weaning).toMatchObject({ ...weaning, deaths: 1 });
+    expect(edited.accidents).toMatchObject([{ sowNo: '902', ...death, count: 1 }]);
+    expect(edited.queue[0]).toMatchObject({
+      type: 'changeNursingDeath', args: ['902', '2026-12-01', death, { ...death, count: 1 }]
+    });
+    await (await openWeanedHistory(page)).locator('.nursing-weaning-edit').click();
+    await expect(modal.locator('#nh-deaths')).toHaveValue('1');
+    await modal.locator('#nh-delete').click();
+    await submitHistory(page);
+    await expectDurableCount(page, 2);
+    const deleted = await reloadedHistory(page, 2);
+    expect(deleted.queue[1]).toMatchObject({
+      type: 'changeNursingWeaning', args: ['902', '2026-12-01', { ...weaning, deaths: 1 }, null]
+    });
+    expect(deleted.locations.find(s => s.sowNo === '902')).toMatchObject(location);
+    expect(deleted.nursing[0].weaning).toBeNull();
+    await page.locator('[data-page="farrowing"]').click();
+    await page.locator('#farrow-subtab-nursing').click();
+    await expect(page.locator('#farrow-subtab-nursing-count')).toHaveText('');
+    await expect(nursingCard(page, '902')).toHaveCount(0);
+  } finally { await context.close(); }
+});
+
+test('個体カードでも今回の離乳履歴は同じ訂正・削除画面を使い、圏外で再起動しても過去の離乳記録は残る', async ({ browser }) => {
+  const data = structuredClone(snapshot);
+  const previous = { date: recordDate, weaned: 10, deaths: 2, memo: '今回' };
+  const next = { ...previous, weaned: 11, deaths: 1 };
+  const older = { event: '離乳', date: '2026-07-15', _weaned: 8, _deaths: 0, detail: '離乳頭数:8 死亡:0' };
+  data.nursingList[0].weaning = previous;
+  data.sowCards['902'] = {
+    info: { sowNo: '902', earTag: '' }, currentPen: '1002',
+    timeline: [older, { event: '離乳', date: recordDate, _weaned: 10, _deaths: 2, detail: '離乳頭数:10 死亡:2' }]
+  };
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    const openCard = () => page.evaluate(() => App.navigateTo('sowcard', { sowNo: '902' }));
+    const current = page.locator('#card-result .tl-item').filter({ hasText: recordDate });
+    const modal = page.locator('#nursing-history-modal');
+    await openCard();
+    await current.locator('.tl-edit-hint').click();
+    await expect(modal.locator('#nh-modify')).toHaveAttribute('aria-pressed', 'true');
+    await expect(modal.locator('#nh-memo')).toHaveValue(previous.memo);
+    await modal.locator('#nh-count').fill('11');
+    await modal.locator('#nh-deaths').fill('1');
+    await submitHistory(page);
+    await expectDurableCount(page, 1);
+    await expect(current).toContainText('離乳頭数:11 死亡:1');
+    const edited = await reloadedHistory(page, 1);
+    expect(edited.nursing[0].weaning).toMatchObject(next);
+    await openCard();
+    await current.locator('.tl-delete').click();
+    await expect(modal.locator('#nh-delete')).toHaveAttribute('aria-pressed', 'true');
+    await submitHistory(page);
+    await expectDurableCount(page, 2);
+    const deleted = await reloadedHistory(page, 2);
+    expect(deleted.nursing[0].weaning).toBeNull();
+    expect(deleted.queue.map(op => op.type)).toEqual(['changeNursingWeaning', 'changeNursingWeaning']);
+    expect(deleted.queue[1].args).toMatchObject(['902', '2026-12-01', next, null]);
+    await openCard();
+    await expect(current).toHaveCount(0);
+    await expect(page.locator('#card-result .tl-item')).toContainText(older.date);
+    await showNursing(page);
+  } finally { await context.close(); }
+});
+
 async function enterMatingWithMetadata(page) {
   await page.locator('#card-900 .btn-mate').click();
   await page.locator('#status-date').fill(recordDate);

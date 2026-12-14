@@ -282,14 +282,25 @@ var Farrowing = {
     if (Farrowing.accidentList.length === 0) { container.innerHTML = ''; return; }
 
     var html = '<div class="section-title" style="margin-top:12px">ほ育事故履歴</div>';
-    html += '<table class="farrow-table"><thead><tr><th>日付</th><th>母豚No</th><th>頭数</th><th>原因</th></tr></thead><tbody>';
+    html += '<table class="farrow-table"><thead><tr><th>日付</th><th>母豚No</th><th>頭数</th><th>原因</th><th>履歴</th></tr></thead><tbody>';
     for (var i = 0; i < Farrowing.accidentList.length; i++) {
       var a = Farrowing.accidentList[i];
-      html += '<tr><td>' + (a.date || '').slice(5) + '</td><td>' + a.sowNo + '</td><td>' + a.count + '</td>' +
-        '<td>' + SowCard.esc(a.cause || '—') + '</td></tr>';
+      var item = Nursing.findItem(a.sowNo);
+      var index = item && a.date >= item.farrowDate ? Nursing.deathIndex(item, Nursing.deathValues(a)) : -1;
+      var edit = index >= 0 && item.events[index].deathSource !== 'nursing'
+        ? '<button type="button" class="accident-edit" onclick="Farrowing.editAccident(' + i + ')">修正・削除</button>' : '—';
+      html += '<tr><td>' + SowCard.esc((a.date || '').slice(5)) + '</td><td>' + SowCard.esc(a.sowNo) + '</td><td>' + a.count + '</td>' +
+        '<td>' + SowCard.esc(a.cause || '—') + '</td><td>' + edit + '</td></tr>';
     }
     html += '</tbody></table>';
     container.innerHTML = html;
+  },
+
+  editAccident: function(i) {
+    var a = Farrowing.accidentList[i], item = a && Nursing.findItem(a.sowNo);
+    var index = item ? Nursing.deathIndex(item, Nursing.deathValues(a)) : -1;
+    if (index < 0 || item.events[index].deathSource === 'nursing') return App.toast('死亡記録を再確認してください');
+    Nursing.openRecordEdit(a.sowNo, '死亡', index);
   },
 
   confirmMove: async function() {
