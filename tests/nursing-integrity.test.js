@@ -201,6 +201,385 @@ test('historical losses outside the 45-day display window use their own cycle, e
   assert.equal(env.api.getInitialData('mock-token').nursingList[0].currentCount, 1);
 });
 
+// History corrections must survive a retry and leave no extra rows in any related ledger.
+const birth = '2026-12-01';
+const death = { date: '2026-12-06', count: 2, cause: '圧死', weightKg: 1.3, memo: '当初' };
+const deathFix = { date: '2026-12-07', count: 1, cause: '虚弱', weightKg: 1.3, memo: '訂正' };
+const weaning = { date: '2026-12-10', weaned: 8, deaths: 2, memo: '離乳記録' };
+const weaningFix = { date: '2026-12-09', weaned: 9, deaths: 1, memo: '離乳訂正' };
+const changeArgs = (previous, next) => ['TEST-A', birth, previous, next];
+const nursingSummary = env => plain(env.api.getInitialDataCached('mock-token').nursingList.find(s => s.sowNo === 'TEST-A'));
+const cardWeaning = env => plain(env.api.getSowCard('TEST-A', 'mock-token').timeline.filter(t => t.event === '離乳'));
+const linkedRows = env => plain(['哺乳群編成', 'ほ育事故', '離乳', '繁殖管理', '母豚現在状況'].map(name => env.sheets[name]?.rows));
+
+function acceptedChange(env, type, previous, next) {
+  const { operation, result } = env.send(type, changeArgs(previous, next));
+  assert.equal(result.success, true, result.error);
+  const writes = businessWrites(env).length;
+  const replay = env.api.executeQueuedOperation(plain(operation), 'mock-token');
+  assert.equal(replay.success, true, replay.error);
+  assert.equal(replay.duplicate, true);
+  assert.equal(businessWrites(env).length, writes, 'replayed operation wrote data twice');
+}
+
+function rejectedChange(env, type, args, why) {
+  const before = linkedRows(env), writes = businessWrites(env).length;
+  const { result } = env.send(type, args);
+  assert.equal(result.success, false, why);
+  assert.equal(result.errorKind, 'permanent', why + ' / ' + result.error);
+  assert.equal(result.retryable, false, why);
+  assert.deepEqual(linkedRows(env), before, why);
+  assert.equal(businessWrites(env).length, writes, why);
+}
+
+function deathFixture() {
+  const env = fixture();
+  const saved = env.send('recordNursingEvent', ['TEST-A', birth, death.date, '死亡', death.count, death.cause, death.weightKg, death.memo]);
+  assert.equal(saved.result.success, true, saved.result.error);
+  env.writes.length = 0;
+  return env;
+}
+
+function addWeaning(env) {
+  const { result } = env.send('recordNursingWeaning', ['TEST-A', weaning.date, weaning.weaned, weaning.deaths, weaning.memo, birth]);
+  assert.equal(result.success, true, result.error);
+  const sheet = env.sheets['離乳'];
+  sheet.rows[2][4] = sheet.formulas['3:5'] = '=B3+120';
+  sheet.rows[2][5] = sheet.formulas['3:6'] = '=C3*0.9';
+  env.writes.length = 0;
+  return env;
+}
+
+test('death correction adjusts both ledgers, cache and recent accidents, then deletion restores just that loss', () => {
+  const env = deathFixture(), nursing = env.sheets['哺乳群編成'], accident = env.sheets['ほ育事故'];
+  nursing.rows[1][10] = nursing.formulas['2:11'] = '=ROW()';
+  accident.rows[1][6] = accident.formulas['2:7'] = '=ROW()';
+  accident.rows.push(['TEST-A', day('2026-12-08'), 3, '下痢', '', '後から発生']);
+  const other = plain(accident.rows[2]);
+  const original = { ...death, deathSource: 'both' };
+  assert.equal(nursingSummary(env).currentCount, 5);
+  acceptedChange(env, 'changeNursingDeath', original, deathFix);
+  assert.deepEqual(plain(nursing.rows[1].slice(0, 9)), plain(['TEST-A', day(birth), day(deathFix.date), '死亡', 1, '', '虚弱', 1.3, '訂正']));
+  assert.deepEqual(plain(accident.rows[1].slice(0, 6)), plain(['TEST-A', day(deathFix.date), 1, '虚弱', 1.3, '訂正']));
+  const summary = nursingSummary(env);
+  assert.deepEqual([summary.currentCount, summary.deaths, summary.events.length], [6, 4, 2]);
+  assert.deepEqual(summary.events.filter(e => e.kind === '死亡').map(e => [e.date, e.count, e.cause, e.memo]), [
+    ['2026-12-08', 3, '下痢', '後から発生'], [deathFix.date, 1, '虚弱', '訂正']
+  ]);
+  const accidents = () => plain(env.api.getInitialDataCached('mock-token').accidentList.map(a => [a.date, a.count]));
+  assert.deepEqual(accidents(), [['2026-12-08', 3], [deathFix.date, 1]]);
+  rejectedChange(env, 'changeNursingDeath', changeArgs(original, null), 'stale original');
+  acceptedChange(env, 'changeNursingDeath', { ...deathFix, deathSource: 'both' }, null);
+  assert.equal(nursingSummary(env).currentCount, 7);
+  assert.equal(nursingSummary(env).deaths, 3);
+  assert.deepEqual(accidents(), [['2026-12-08', 3]]);
+  assert.deepEqual(plain(accident.rows[2]), other);
+  assert.equal(nursing.rows[1][10], '=ROW()');
+  assert.equal(accident.rows[1][6], '=ROW()');
+  assert.equal(nursing.rows[1][0], '');
+  assert.equal(accident.rows[1][0], '');
+  rejectedChange(env, 'changeNursingDeath', changeArgs(deathFix, death), 'deleted loss cannot be revived');
+});
+
+test('an accident in the old three-column ledger can gain cause and memo without creating a nursing duplicate', () => {
+  const env = fixture(), sheet = env.sheets['ほ育事故'];
+  const previous = { ...death, cause: '', weightKg: '', memo: '', deathSource: 'accident' };
+  const corrected = { ...deathFix, weightKg: '' };
+  sheet.rows.push(['TEST-A', day(death.date), 2]);
+  assert.equal(nursingSummary(env).currentCount, 8);
+  acceptedChange(env, 'changeNursingDeath', previous, corrected);
+  const columns = env.api.namedColumns_(sheet.rows[0], env.api.ACCIDENT_FIELDS);
+  assert.equal(sheet.rows[1][columns.cause - 1], '虚弱');
+  assert.equal(sheet.rows[1][columns.memo - 1], '訂正');
+  assert.equal(nursingSummary(env).currentCount, 9);
+  assert.equal(nursingSummary(env).events.length, 1);
+  assert.equal(env.sheets['哺乳群編成'], undefined);
+  acceptedChange(env, 'changeNursingDeath', { ...corrected, deathSource: 'accident' }, null);
+  assert.equal(nursingSummary(env).currentCount, 10);
+  assert.equal(nursingSummary(env).events.length, 0);
+  assert.equal(env.api.getInitialData('mock-token').accidentList.length, 0);
+});
+
+test('a unique older nursing-only death remains editable, while an expected missing mirror is rejected', () => {
+  const env = deathFixture();
+  env.sheets['ほ育事故'].rows.pop();
+  rejectedChange(env, 'changeNursingDeath', changeArgs({ ...death, deathSource: 'both' }, null), 'missing accident mirror');
+  acceptedChange(env, 'changeNursingDeath', { ...death, deathSource: 'nursing' }, deathFix);
+  assert.equal(nursingSummary(env).currentCount, 9);
+  assert.equal(env.sheets['ほ育事故'].rows.length, 1);
+  acceptedChange(env, 'changeNursingDeath', { ...deathFix, deathSource: 'nursing' }, null);
+  assert.equal(nursingSummary(env).currentCount, 10);
+});
+
+test('matching includes cause, weight and memo when another same-day death has the same count', () => {
+  const env = deathFixture(), sheet = env.sheets['ほ育事故'];
+  const other = ['TEST-A', day(death.date), death.count, '圧死', 1.3, '別件'];
+  sheet.rows.splice(1, 0, other.slice());
+  const summary = nursingSummary(env);
+  assert.equal(summary.currentCount, 6);
+  assert.deepEqual(summary.events.map(e => [e.memo, e.deathSource]), [['当初', 'both'], ['別件', 'accident']]);
+  acceptedChange(env, 'changeNursingDeath', { ...death, deathSource: 'both' }, deathFix);
+  assert.deepEqual(plain(sheet.rows[1]), plain(other));
+  assert.equal(nursingSummary(env).currentCount, 7);
+  acceptedChange(env, 'changeNursingDeath', { ...death, memo: '別件', deathSource: 'accident' }, null);
+  assert.equal(nursingSummary(env).currentCount, 9);
+  assert.equal(nursingSummary(env).events[0].memo, deathFix.memo);
+});
+
+test('death changes reject ambiguous, drifted or formula-backed snapshots without a partial change', () => {
+  for (const [why, change] of [
+    ['duplicate nursing death', s => s['哺乳群編成'].rows.push(s['哺乳群編成'].rows[1].slice())],
+    ['duplicate accident', s => s['ほ育事故'].rows.push(s['ほ育事故'].rows[1].slice())],
+    ['different accident memo', s => { s['ほ育事故'].rows[1][5] = '訂正済'; }],
+    ['different nursing cause', s => { s['哺乳群編成'].rows[1][6] = '下痢'; }],
+    ['different accident weight', s => { s['ほ育事故'].rows[1][4] = 1; }],
+    ['different nursing count', s => { s['哺乳群編成'].rows[1][4] = 3; }],
+    ['formula in accident count', s => { s['ほ育事故'].formulas['2:3'] = '=1+1'; }],
+    ['formula in nursing date', s => { s['哺乳群編成'].formulas['2:3'] = '=B2+5'; }],
+    ['birth corrected', s => { s['分娩'].rows[1][1] = day('2026-12-02'); }]
+  ]) {
+    const env = deathFixture();
+    change(env.sheets);
+    for (const next of [deathFix, null]) {
+      rejectedChange(env, 'changeNursingDeath', changeArgs({ ...death, deathSource: 'both' }, next), why);
+    }
+  }
+});
+
+test('death corrections restore the original count before validating against later losses', () => {
+  const env = deathFixture();
+  env.sheets['ほ育事故'].rows.push(['TEST-A', day('2026-12-08'), 8]);
+  assert.equal(nursingSummary(env).currentCount, 0);
+  rejectedChange(env, 'changeNursingDeath', changeArgs(death, { ...deathFix, count: 3 }), 'remaining count');
+  acceptedChange(env, 'changeNursingDeath', death, { ...deathFix, count: 2 });
+  assert.equal(nursingSummary(env).currentCount, 0);
+});
+
+test('a death edit after weaning adjusts only the verified cumulative death total, preserving actual weaned heads', () => {
+  const env = addWeaning(deathFixture()), sheet = env.sheets['離乳'];
+  assert.deepEqual(nursingSummary(env).weaning, weaning);
+  rejectedChange(env, 'changeNursingDeath', changeArgs(death, { ...deathFix, date: '2026-12-11' }), 'death after weaning');
+  rejectedChange(env, 'changeNursingDeath', changeArgs(death, { ...deathFix, count: 3 }), 'fewer remaining than already weaned');
+  acceptedChange(env, 'changeNursingDeath', death, deathFix);
+  assert.deepEqual(nursingSummary(env).weaning, { ...weaning, deaths: 1 });
+  assert.equal(cardWeaning(env)[0]._deaths, 1);
+  acceptedChange(env, 'changeNursingDeath', deathFix, null);
+  assert.deepEqual(nursingSummary(env).weaning, { ...weaning, deaths: 0 });
+  assert.equal(cardWeaning(env)[0]._deaths, 0);
+  assert.deepEqual(sheet.rows[2].slice(2), [8, 0, '=B3+120', '=C3*0.9', '離乳記録']);
+  const inconsistent = addWeaning(deathFixture());
+  inconsistent.sheets['離乳'].rows[2][3] = 3;
+  rejectedChange(inconsistent, 'changeNursingDeath', changeArgs(death, deathFix), 'unverified cumulative total');
+  rejectedChange(inconsistent, 'changeNursingDeath', changeArgs(death, null), 'unverified cumulative total on deletion');
+  inconsistent.sheets['離乳'].rows[2][3] = 2;
+  inconsistent.sheets['離乳'].formulas['3:4'] = '=1+1';
+  rejectedChange(inconsistent, 'changeNursingDeath', changeArgs(death, deathFix), 'protected cumulative total');
+});
+
+test('a future death recorded after weaning can be fixed or removed without filling an unknown cumulative total', () => {
+  const previous = { ...death, date: '2026-12-12', deathSource: 'both' };
+  for (const next of [deathFix, null]) {
+    const env = addWeaning(deathFixture());
+    env.sheets['哺乳群編成'].rows[1][2] = env.sheets['ほ育事故'].rows[1][1] = day(previous.date);
+    const sheet = env.sheets['離乳'];
+    sheet.rows[2][3] = '';
+    acceptedChange(env, 'changeNursingDeath', previous, next);
+    assert.deepEqual(sheet.rows[2].slice(2), [8, '', '=B3+120', '=C3*0.9', '離乳記録']);
+    assert.deepEqual(nursingSummary(env).weaning, { ...weaning, deaths: 0, deathsBlank: true });
+    assert.equal(nursingSummary(env).deaths, next ? 1 : 0);
+  }
+});
+
+test('a failure on the second death ledger restores the original rows and cannot duplicate on retry', () => {
+  for (const next of [deathFix, null]) {
+    const env = deathFixture(), before = linkedRows(env);
+    let firstSheet = null, failed = false;
+    for (const name of ['哺乳群編成', 'ほ育事故']) {
+      const sheet = env.sheets[name], getRange = sheet.getRange;
+      sheet.getRange = function(...args) {
+        const range = getRange.apply(this, args), set = range.setValues;
+        range.setValues = values => {
+          firstSheet ||= name;
+          if (name !== firstSheet && !failed) { failed = true; throw new Error('second sheet write failed'); }
+          return set.call(range, values);
+        };
+        return range;
+      };
+    }
+    const { operation, result } = env.send('changeNursingDeath', changeArgs(death, next));
+    assert.equal(failed, true, result.error);
+    assert.equal(result.success, false);
+    assert.deepEqual(linkedRows(env), before);
+    const replay = env.api.executeQueuedOperation(plain(operation), 'mock-token');
+    assert.equal(replay.success, false);
+    assert.equal(replay.duplicate, true);
+    assert.deepEqual(linkedRows(env), before);
+  }
+});
+
+test('independent weaning corrections refresh initial data and the sow card while protecting formulas and movements', () => {
+  const env = addWeaning(fixture()), sheet = env.sheets['離乳'];
+  const other = plain(sheet.rows[1]), movements = plain(env.sheets['繁殖管理'].rows);
+  assert.deepEqual(nursingSummary(env).weaning, weaning);
+  assert.equal(cardWeaning(env)[0].date, weaning.date);
+  acceptedChange(env, 'changeNursingWeaning', weaning, weaningFix);
+  assert.deepEqual(nursingSummary(env).weaning, weaningFix);
+  assert.deepEqual(cardWeaning(env).map(t => [t.date, t._weaned, t._deaths]), [[weaningFix.date, 9, 1]]);
+  assert.deepEqual(plain(savedWeanings(env)), plain([['TEST-A', day(weaningFix.date), 9, 1, '=B3+120', '=C3*0.9', '離乳訂正']]));
+  rejectedChange(env, 'changeNursingWeaning', changeArgs(weaning, null), 'stale original');
+  acceptedChange(env, 'changeNursingWeaning', weaningFix, null);
+  assert.equal(nursingSummary(env).weaning, null);
+  assert.deepEqual(cardWeaning(env), []);
+  assert.deepEqual(sheet.rows[2], ['', '', '', '', '=B3+120', '=C3*0.9', '']);
+  assert.deepEqual(plain(sheet.rows[1]), other);
+  assert.deepEqual(plain(env.sheets['繁殖管理'].rows), movements);
+  rejectedChange(env, 'changeNursingWeaning', changeArgs(weaningFix, weaning), 'deleted weaning cannot be revived');
+  const newRecord = env.send('recordNursingWeaning', wean()).result;
+  assert.equal(newRecord.success, true, newRecord.error);
+  assert.equal(nursingSummary(env).weaning.date, '2026-12-11');
+  assert.equal(savedWeanings(env).length, 1);
+});
+
+function combinedWeaning() {
+  const env = fixture();
+  const current = env.api.getCurrentStatusRows_(env.ss).map(row => env.api.currentRowToValues_(row)[0]);
+  env.sheet('母豚現在状況', [env.api.CURRENT_STATUS_HEADERS, ...current]);
+  const { result } = env.send('recordWeaning', ['TEST-A', weaning.date, weaning.weaned, '58']);
+  assert.equal(result.success, true, result.error);
+  env.writes.length = 0;
+  return env;
+}
+
+test('a combined weaning follows the linked date but deleting it never reverses the actual pen movement', () => {
+  const env = combinedWeaning(), movement = env.sheets['繁殖管理'].rows[3];
+  const status = () => env.api.getCurrentStatusRows_(env.ss).find(row => row.sowNo === 'TEST-A');
+  const previous = nursingSummary(env).weaning;
+  assert.deepEqual(previous, { ...weaning, deaths: 0, deathsBlank: true, memo: '' });
+  const next = { ...previous, date: weaningFix.date, weaned: 9 };
+  acceptedChange(env, 'changeNursingWeaning', previous, next);
+  assert.deepEqual(nursingSummary(env).weaning, next);
+  assert.equal(savedWeanings(env)[0][3], '', 'an unknown death count must remain blank');
+  assert.deepEqual(plain(movement), plain([day(next.date), 'TEST-A', '58', '', '離乳']));
+  assert.equal(status().latestMoveDate, next.date);
+  acceptedChange(env, 'changeNursingWeaning', next, null);
+  assert.deepEqual(plain(movement), plain([day(next.date), 'TEST-A', '58', '', '']));
+  assert.equal(status().penNo, '58');
+  assert.equal(status().latestMoveDate, next.date);
+  assert.deepEqual(cardWeaning(env), []);
+  assert.equal(nursingSummary(env).weaning, null);
+});
+
+test('a changed move date blocks updates and deletion of a combined weaning, and a changed pen blocks redating', () => {
+  const env = combinedWeaning(), previous = nursingSummary(env).weaning;
+  env.sheets['繁殖管理'].rows[3][0] = day('2026-12-08');
+  for (const next of [weaningFix, null]) {
+    rejectedChange(env, 'changeNursingWeaning', changeArgs(previous, next), 'different move date');
+  }
+  env.sheets['繁殖管理'].rows[3][0] = day(weaning.date);
+  env.sheets['母豚現在状況'].rows[1][1] = '1';
+  rejectedChange(env, 'changeNursingWeaning', changeArgs(previous, weaningFix), 'current pen differs');
+});
+
+test('a queued correction cannot move a weaning past a retirement or overwrite a newer pen', () => {
+  const env = combinedWeaning(), previous = nursingSummary(env).weaning;
+  env.sheets['繁殖管理'].rows.push([day('2026-12-11'), 'TEST-A', '', '', '廃用']);
+  rejectedChange(env, 'changeNursingWeaning', changeArgs(previous, { ...previous, date: '2026-12-11' }), 'retirement');
+  env.sheets['繁殖管理'].rows[4] = [day('2026-12-11'), 'TEST-A', '1', '', ''];
+  const status = env.sheets['母豚現在状況'].rows[1];
+  status[1] = '1';
+  status[3] = '2026-12-11';
+  const current = plain(status);
+  acceptedChange(env, 'changeNursingWeaning', previous, weaningFix);
+  assert.deepEqual(plain(status), current);
+  acceptedChange(env, 'changeNursingWeaning', weaningFix, null);
+  assert.deepEqual(plain(status), current);
+});
+
+test('weaning edits and deletes refuse stale or ambiguous rows and protected formulas', () => {
+  for (const [why, change] of [
+    ['another date', s => { s['離乳'].rows[2][1] = day('2026-12-08'); }],
+    ['another weaned total', s => { s['離乳'].rows[2][2] = 7; }],
+    ['another death total', s => { s['離乳'].rows[2][3] = 3; }],
+    ['another memo', s => { s['離乳'].rows[2][6] = '変更済み'; }],
+    ['another birth', s => { s['分娩'].rows[1][1] = day('2026-12-02'); }],
+    ['another weaning in cycle', s => s['離乳'].rows.push(['TEST-A', day('2026-12-08'), 6, 0])],
+    ['protected count', s => { s['離乳'].formulas['3:3'] = '=10-2'; }],
+    ['protected memo', s => { s['離乳'].formulas['3:7'] = '=A1'; }]
+  ]) {
+    const env = addWeaning(fixture());
+    change(env.sheets);
+    for (const next of [weaningFix, null]) rejectedChange(env, 'changeNursingWeaning', changeArgs(weaning, next), why);
+  }
+});
+
+test('weaning date cannot move before the last recorded accident or transfer or across another pen movement', () => {
+  for (const kind of ['死亡', '里子入']) {
+    const env = fixture();
+    assert.equal(env.send('recordNursingEvent', event(kind, 2, '2026-12-08')).result.success, true);
+    addWeaning(env);
+    rejectedChange(env, 'changeNursingWeaning', changeArgs(weaning, { ...weaningFix, date: '2026-12-07' }), kind);
+  }
+  const env = combinedWeaning();
+  env.sheets['繁殖管理'].rows.splice(3, 0, [day('2026-12-08'), 'TEST-A', '1011', '', '']);
+  const previous = nursingSummary(env).weaning;
+  rejectedChange(env, 'changeNursingWeaning', changeArgs(previous, { ...previous, date: '2026-12-07' }), 'movement order');
+});
+
+test('invalid offline corrections cannot delete a row by omitting the replacement or bypass date and count checks', () => {
+  for (const [type, previous, invalid] of [
+    ['changeNursingDeath', death, [{ count: 0 }, { count: 1.5 }, { weightKg: 0 }, { cause: '対象外' }, { deathSource: 'other' }]],
+    ['changeNursingWeaning', weaning, [{ weaned: -1 }, { weaned: 1.5 }, { deaths: -1 }, { deaths: 0.5 }, { deathsBlank: true }]]
+  ]) {
+    const env = type === 'changeNursingDeath' ? deathFixture() : addWeaning(fixture());
+    rejectedChange(env, type, ['TEST-A', birth, previous], 'missing replacement');
+    rejectedChange(env, type, ['TEST-B', birth, previous, null], 'wrong sow');
+    env.sheets['分娩'].rows.push(['TEST-B', day(birth), 12, 2]);
+    rejectedChange(env, type, ['TEST-B', birth, previous, null], 'same farrowing day but wrong sow');
+    for (const change of [...invalid, { date: '2026-11-30' }, { date: '2026-12-12' }, { date: '2026-11-31' }, { memo: '=1+2' }]) {
+      rejectedChange(env, type, changeArgs(previous, { ...previous, ...change }), JSON.stringify(change));
+    }
+  }
+});
+
+function traceReads(sheet) {
+  const getRange = sheet.getRange, reads = [];
+  sheet.getRange = function(...args) {
+    const range = getRange.apply(this, args);
+    for (const key of ['getValues', 'getFormulas']) {
+      const read = range[key];
+      range[key] = () => { reads.push([key, args[2]]); return read.call(range); };
+    }
+    return range;
+  };
+  return reads;
+}
+
+test('older deaths remain available before and after weaning using only bounded initial reads', () => {
+  for (const weaned of [false, true]) {
+    const env = deathFixture(), reads = {};
+    if (weaned) addWeaning(env);
+    const current = env.api.getCurrentStatusRows_(env.ss);
+    for (let i = 0; i < 14; i++) env.sheets['哺乳群編成'].rows.push(['TEST-A', day(birth), day('2026-12-08'), '里子入', 1]);
+    for (const [name, limit] of [['哺乳群編成', 1000], ['ほ育事故', 400], ['離乳', 300]]) {
+      const sheet = env.sheets[name];
+      const older = Array.from({ length: limit }, (_, i) => ['inactive' + i, day('2025-12-01'), 1]);
+      sheet.rows.splice(1, 0, ...older);
+      reads[name] = traceReads(sheet);
+    }
+    const item = env.api.buildNursingList_(env.ss, current).find(s => s.sowNo === 'TEST-A');
+    assert.deepEqual(reads, {
+      '哺乳群編成': [['getValues', 1], ['getValues', 1000]],
+      'ほ育事故': [['getValues', 1], ['getValues', 400]],
+      '離乳': [['getValues', 1], ['getValues', 300]]
+    });
+    assert.equal(item.currentCount, 22);
+    assert.equal(item.events.length, 13);
+    assert.equal(item.events[12].deathSource, 'both');
+    assert.equal(item.events[12].date, death.date);
+    assert.equal(Boolean(item.weaning), weaned);
+  }
+});
+
 function fosterFixture() {
   const env = fixture();
   env.sheets['ペンマスタ'].rows.push(['1002', '分娩舎'], ['1003', '分娩舎']);
@@ -583,15 +962,7 @@ test('a full nursing window still needs two range reads, limits ordinary events 
   sheet.rows.splice(1, 0, ...older);
   for (let i = 0; i < 14; i++) sheet.rows.push(['71', day('2026-12-01'), day('2026-12-11'), '里子入', 1]);
   sheet.rows[1 + older.length][2] = sheet.rows[2 + older.length][2] = day('2026-12-09');
-  const getRange = sheet.getRange, reads = [];
-  sheet.getRange = function(...args) {
-    const range = getRange.apply(this, args);
-    for (const key of ['getValues', 'getFormulas']) {
-      const read = range[key];
-      range[key] = () => { reads.push([key, args[2]]); return read.call(range); };
-    }
-    return range;
-  };
+  const reads = traceReads(sheet);
   const list = env.api.getInitialData('mock-token').nursingList;
   assert.deepEqual(reads, [['getValues', 1], ['getValues', 1000]]);
   assert.equal(list.find(s => s.sowNo === '71').events.length, 13);
