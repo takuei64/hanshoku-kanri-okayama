@@ -119,6 +119,23 @@ body {
   font-size: 13px; color: var(--text-sub);
   background: #e8f0fe; border-radius: 12px; padding: 2px 10px;
 }
+/* 繁殖タブでは母豚番号とペン番号を歩きながら読み取れる大きさにする。 */
+#breeding-list .card-header { gap: 4px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+#breeding-list .card-header small { font-size: 16px; }
+#breeding-list .sow-no {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  color: var(--primary-dark); font-size: 26px; line-height: 1.25;
+}
+#breeding-list .pen-no {
+  margin-left: auto; padding: 2px 7px; font-size: 23px; line-height: 1.25;
+  font-weight: 700; color: #163d70; white-space: nowrap; border-radius: 8px;
+}
+@media (max-width: 359px) {
+  #breeding-list .card-header small { font-size: 14px; }
+  #breeding-list .sow-no { font-size: 23px; gap: 4px; }
+  #breeding-list .pen-no { font-size: 21px; padding-inline: 6px; }
+  #breeding-list .sow-no .type-chip { padding-inline: 5px; }
+}
 /* 統合チェックリスト: 種別の色分け */
 .card.type-rearing    { border-left: 4px solid #00897b; }
 .card.type-weaned     { border-left: 4px solid #1a73e8; }
@@ -370,10 +387,31 @@ body {
 /* 今日入力したBT値：枠の色を変える（どこまで入力したか一目で分かるように） */
 .bt-chip { border: 2px solid transparent; }
 .bt-chip.bt-today { border-color: var(--primary); color: var(--primary-dark); font-weight: 700; }
+/* 日付と測定値を上下に置き、発情兆候があってもスマホの4列を維持する。 */
+#breeding-list .bt-history {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+}
+#breeding-list .bt-chip {
+  flex-direction: column; justify-content: center; gap: 1px; min-width: 0;
+  min-height: 42px; padding: 2px 0; font-variant-numeric: tabular-nums;
+}
+#breeding-list .bt-day { font-size: 12px; line-height: 14px; color: var(--text-sub); }
+#breeding-list .bt-today .bt-day { color: inherit; }
+#breeding-list .bt-reading { font-size: 17px; line-height: 19px; font-weight: 700; }
+#breeding-list .bt-reading .bt-heat-mark { font-size: 14px; }
+@media (min-width: 600px) {
+  #breeding-list .bt-history { grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); }
+}
 
 /* 種付チェック */
 .btn-plan { background: #fff !important; color: var(--danger) !important; border: 2px solid var(--danger) !important; }
 .btn-plan.on { background: var(--danger) !important; color: #fff !important; }
+@media (max-width: 420px) {
+  #breeding-list .action-buttons { gap: 4px; }
+  #breeding-list .action-buttons button { min-width: 58px; padding-inline: 2px; }
+  #breeding-list .action-buttons .btn-plan { min-width: 82px; }
+  #breeding-list .action-buttons .btn-mate { min-width: 64px; }
+}
 .card.plan-checked { background: #f8bbd0; }
 .plan-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 15px; }
 .plan-table th { text-align: left; font-size: 12px; color: var(--text-sub); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid #dadce0; }
@@ -653,6 +691,11 @@ body {
   border-color: var(--primary);
 }
 .semen-chip.selected small { color: rgba(255,255,255,.92); }
+@media (max-width: 359px) {
+  .semen-chips { gap: 5px; }
+  .semen-chip { min-width: 0; min-height: 54px; padding: 5px 1px; }
+  .semen-chip small { font-size: 11px; }
+}
 
 /* 精液メーカー: 種付モーダルの選択チップ */
 .maker-help-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
