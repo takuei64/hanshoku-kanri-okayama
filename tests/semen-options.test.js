@@ -12,9 +12,11 @@ function picker() {
   const saved = new Map();
   const node = id => {
     if (!nodes.has(id)) {
-      const attrs = new Map();
+      const attrs = new Map(), handlers = new Map();
       nodes.set(id, {
-        innerHTML: '', addEventListener() {},
+        innerHTML: '', value: '',
+        addEventListener: (name, handler) => handlers.set(name, handler),
+        emit: (name, event) => handlers.get(name)(event),
         setAttribute: (name, value) => attrs.set(name, String(value)),
         getAttribute: name => attrs.has(name) ? attrs.get(name) : null
       });
@@ -43,6 +45,67 @@ test('both mating forms offer the two makers without an unselected chip and rese
     assert.equal(c.SemenMaker.read(id), 'ハイポーデュロック');
     c.SemenMaker.open(id);
     assert.equal(c.SemenMaker.read(id), '全農デュロック');
+  }
+});
+
+test('both mating forms preselect the latest Tuesday or Saturday delivery, including year and leap-day boundaries', () => {
+  const { context: c, node } = picker();
+  for (const id of ['status-semen-chips', 'mating-semen-chips']) {
+    for (const [matingDate, date, age] of [
+      ['2026-12-15', '2026-12-14', 1], // Tuesday delivery
+      ['2026-12-16', '2026-12-14', 2],
+      ['2026-12-17', '2026-12-14', 3],
+      ['2026-12-18', '2026-12-14', 4], // Friday batch is not here yet
+      ['2026-12-19', '2026-12-18', 1], // Saturday delivery
+      ['2026-12-20', '2026-12-18', 2],
+      ['2026-12-21', '2026-12-18', 3], // Monday batch arrives tomorrow
+      ['2027-01-01', '2026-12-28', 4],
+      ['2027-01-02', '2027-01-01', 1],
+      ['2024-03-01', '2024-02-26', 4]
+    ]) {
+      c.SemenCollection.mount(id, matingDate, null);
+      assert.deepEqual(plain(c.SemenCollection.read(id)), { semenCollectionDate: date, semenAgeDays: age });
+      assert.match(node(id).innerHTML, /自動選択/);
+      assert.ok(node(id).innerHTML.includes(date));
+      assert.equal((node(id).innerHTML.match(/aria-pressed="true"/g) || []).length, 1);
+      assert.ok(node(id).innerHTML.includes('data-age="' + age + '" aria-pressed="true"'));
+    }
+  }
+});
+
+test('manual override survives another tap and same-day events, and resets on a new date or another mating', () => {
+  const { context: c, node } = picker();
+  for (const prefix of ['status', 'mating']) {
+    const id = prefix + '-semen-chips', dateId = prefix + '-date';
+    const input = node(dateId), chips = node(id);
+    const tap = days => chips.emit('click', { target: { parentNode: { getAttribute: name => name === 'data-age' ? String(days) : null } } });
+    input.value = '2026-12-18';
+    c.SemenCollection.bind(id, dateId);
+    c.SemenCollection.mount(id, input.value, null);
+    tap(4);
+    assert.equal(c.SemenCollection.read(id).semenAgeDays, 4);
+    assert.match(chips.innerHTML, /自動選択/);
+    tap(0);
+    tap(0);
+    input.emit('change');
+    assert.doesNotMatch(chips.innerHTML, /自動選択/);
+    assert.deepEqual(plain(c.SemenCollection.read(id)), { semenCollectionDate: '2026-12-18', semenAgeDays: 0 });
+    input.value = '2026-12-19';
+    input.emit('input');
+    assert.match(chips.innerHTML, /自動選択/);
+    assert.equal(c.SemenCollection.read(id).semenAgeDays, 1);
+    tap(8);
+    c.SemenCollection.mount(id, input.value, null);
+    assert.equal(c.SemenCollection.read(id).semenAgeDays, 1);
+    input.value = '';
+    input.emit('change');
+    assert.equal(c.SemenCollection.read(id), null);
+    assert.doesNotMatch(chips.innerHTML, /data-age=/);
+    input.value = '2026-12-21'; // No event received before submission.
+    assert.deepEqual(plain(c.SemenCollection.read(id)), { semenCollectionDate: '2026-12-18', semenAgeDays: 3 });
+    input.value = '2026-12-22';
+    input.emit('change');
+    assert.deepEqual(plain(c.SemenCollection.read(id)), { semenCollectionDate: '2026-12-21', semenAgeDays: 1 });
   }
 });
 

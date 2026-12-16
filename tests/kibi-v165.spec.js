@@ -123,6 +123,186 @@ test('連携元で管理する母豚情報は編集先を案内し、再起動�
   } finally { await context.close(); }
 });
 
+test('スマホ幅でも繁殖カードの番号が大きく、発情兆候と当日枠を含めBT履歴が4列に収まる', async ({ browser }) => {
+  const data = structuredClone(snapshot);
+  const btHistory = Array.from({ length: 10 }, (_, i) => ({
+    date: '2026-12-' + String(11 - i).padStart(2, '0'), bt: i === 2 ? 38.5 : 29 + i, heatSign: i % 2 === 0
+  }));
+  data.morningList[0].btHistory = btHistory.slice(0, 7);
+  data.reheatCheckList.push({ sowNo: '4169', penNo: '1011', mateDate: '2026-11-21', days: 20, btHistory });
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    await page.evaluate(() => {
+      App.today = () => '2026-12-11';
+      Breeding.render();
+    });
+    for (const width of [320, 360, 393, 412]) {
+      await page.setViewportSize({ width, height: 840 });
+      for (const [name, n] of [['#card-900', 7], ['#reheat-4169', 10]]) {
+        const card = page.locator(name);
+        await expect(card.locator('.bt-today .bt-heat-mark')).toHaveText('♥');
+        await expect(card.locator('.bt-reading').nth(2)).toContainText('38.5');
+        const layout = await card.evaluate(el => {
+          const header = el.querySelector('.card-header');
+          const sow = header.querySelector('.sow-no'), pen = header.querySelector('.pen-no');
+          const chips = [...el.querySelectorAll('.bt-chip')];
+          const tops = chips.map(node => Math.round(node.getBoundingClientRect().top));
+          return {
+            sowSize: parseFloat(getComputedStyle(sow).fontSize), penSize: parseFloat(getComputedStyle(pen).fontSize),
+            headerAligned: Math.abs(sow.getBoundingClientRect().top - pen.getBoundingClientRect().top) < 6,
+            rows: [...new Set(tops)].map(top => tops.filter(y => y === top).length),
+            fits: header.scrollWidth <= header.clientWidth && chips.every(chip =>
+              chip.scrollWidth <= chip.clientWidth + 1 && chip.getBoundingClientRect().right <= innerWidth &&
+              chip.offsetHeight >= 40 && chip.offsetHeight <= 46)
+          };
+        });
+        expect(layout.sowSize).toBeGreaterThanOrEqual(23);
+        expect(layout.penSize).toBeGreaterThanOrEqual(21);
+        expect(layout.headerAligned).toBe(true);
+        expect(layout.rows).toEqual(n === 7 ? [4, 3] : [4, 4, 2]);
+        expect(layout.fits).toBe(true);
+      }
+    }
+  } finally { await context.close(); }
+});
+
+test('BT値はスマホの改行通知とフォーム送信でも発情兆候を含めて一度だけ記録する', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    const input = page.locator('#bt-value');
+    for (const [i, trigger] of ['insertLineBreak', 'submit'].entries()) {
+      await page.locator('#card-900 .btn-bt').click();
+      await page.locator('#bt-date').fill(recordDate);
+      await input.fill(String(30 + i));
+      await page.locator('#bt-heat-sign').click();
+      await input.focus();
+      if (trigger === 'submit') {
+        await input.evaluate(el => el.form.requestSubmit());
+      } else {
+        await input.evaluate(el => {
+          el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true }));
+          el.form.requestSubmit();
+        });
+      }
+      await expect(page.locator('#bt-modal')).toBeHidden();
+      await expectDurableCount(page, i + 1);
+    }
+    const saved = await durableState(page);
+    expect(saved.queue.map(op => op.args)).toEqual([['900', 30, recordDate, true], ['900', 31, recordDate, true]]);
+  } finally { await context.close(); }
+});
+
+test('BT値のキーボード送信は無効値や変換中に反応せず、連打でも発情兆候と一緒に1件だけ保存する', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    await page.setViewportSize({ width: 360, height: 840 });
+    const modal = page.locator('#bt-modal');
+    const input = modal.locator('#bt-value');
+    const date = modal.locator('#bt-date');
+    await page.locator('#card-900 .btn-bt').click();
+    await expect(input).toHaveAttribute('enterkeyhint', 'send');
+    await expect(input).toHaveAttribute('inputmode', 'numeric');
+    await date.fill(recordDate);
+    await input.fill('0');
+    await input.press('Enter');
+    await expect(modal).toBeVisible();
+    await date.fill('');
+    await input.fill('31');
+    await input.press('Enter');
+    await expect(modal).toBeVisible();
+    await date.fill(recordDate);
+    await modal.locator('#bt-heat-sign').click();
+    await input.focus();
+    await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true });
+    await expect(modal).toBeVisible();
+    expect((await durableState(page)).queue).toEqual([]);
+
+    // 端末の保存完了までを制御し、送信の連打が処理中に重なるケースを再現する。
+    await page.evaluate(() => {
+      const enqueue = OfflineSync.enqueueDurably.bind(OfflineSync);
+      const gate = new Promise(resolve => { window.releaseBtSave = resolve; });
+      window.btSaveCalls = 0;
+      OfflineSync.enqueueDurably = async (...args) => {
+        window.btSaveCalls++;
+        await gate;
+        return enqueue(...args);
+      };
+    });
+    await input.press('Enter');
+    await page.keyboard.press('Enter');
+    expect(await page.evaluate(() => window.btSaveCalls)).toBe(1);
+    await page.evaluate(() => window.releaseBtSave());
+    await expect(modal).toBeHidden();
+    await expectDurableCount(page, 1);
+    await expect(page.locator('#card-900 .bt-heat-mark')).toHaveText('♥');
+
+    await page.locator('#card-903 .btn-bt').click();
+    await expect(modal.locator('#bt-heat-sign')).toHaveAttribute('aria-pressed', 'false');
+    await date.fill(recordDate);
+    await input.fill('28');
+    await modal.locator('.submit-btn').click();
+    await expect(modal).toBeHidden();
+    await expectDurableCount(page, 2);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expectDurableCount(page, 2);
+    const saved = await durableState(page);
+    const expected = [
+      ['recordBTValue', ['900', 31, recordDate, true]],
+      ['recordBTValue', ['903', 28, recordDate]]
+    ];
+    expect(saved.queue.map(op => [op.type, op.args])).toEqual(expected);
+    expect(saved.backgroundQueue.sort((a, b) => a.args[0].localeCompare(b.args[0])).map(op => [op.type, op.args])).toEqual(expected);
+    await expect(page.locator('#card-900 .bt-chip')).toHaveCount(1);
+    await expect(page.locator('#card-900 .bt-heat-mark')).toHaveText('♥');
+    await expect(page.locator('#card-903 .bt-heat-mark')).toHaveCount(0);
+  } finally { await context.close(); }
+});
+
+test('両方の種付入口で直近の火曜・土曜入荷分の採精日を自動選択し、手動変更なしで圏外保存できる', async ({ browser }) => {
+  const { context, page } = await openOffline(browser);
+  try {
+    const week = [
+      ['2026-12-05', '2026-12-04', 1], // 土曜入荷
+      ['2026-12-06', '2026-12-04', 2],
+      ['2026-12-07', '2026-12-04', 3],
+      ['2026-12-08', '2026-12-07', 1], // 火曜入荷
+      ['2026-12-09', '2026-12-07', 2],
+      ['2026-12-10', '2026-12-07', 3],
+      ['2026-12-11', '2026-12-07', 4]
+    ];
+    for (const form of ['status', 'mating']) {
+      if (form === 'status') await page.locator('#card-900 .btn-mate').click();
+      else {
+        await page.evaluate(() => App.navigateTo('sowcard', { sowNo: '903' }));
+        await page.locator('#card-result').getByRole('button', { name: '種付登録', exact: true }).click();
+      }
+      const date = page.locator('#' + form + '-date');
+      const chips = page.locator('#' + form + '-semen-chips');
+      const selected = chips.locator('.semen-chip.selected');
+      await expect(selected).toHaveCount(1);
+      await expect(chips.locator('.semen-summary')).toContainText('自動選択');
+      for (const [mating, collected, age] of form === 'status' ? week : [...week].reverse()) {
+        await date.fill(mating);
+        await expect(selected).toHaveAttribute('data-age', String(age));
+        await expect(chips.locator('.semen-summary')).toContainText(collected);
+      }
+      await page.locator('#' + form + '-modal .submit-btn').click();
+      await expect(page.locator('#' + form + '-modal')).toBeHidden();
+      await expectDurableCount(page, form === 'status' ? 1 : 2);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expectDurableCount(page, 2);
+    const saved = await durableState(page);
+    const expected = [
+      ['recordMating', ['900', '2026-12-11'], '2026-12-07', 4, '全農デュロック'],
+      ['recordMating', ['903', '2026-12-05'], '2026-12-04', 1, '全農デュロック']
+    ];
+    const fields = op => [op.type, op.args, op.semenCollectionDate, op.semenAgeDays, op.semenMaker];
+    expect(saved.queue.map(fields)).toEqual(expected);
+    expect(saved.backgroundQueue.sort((a, b) => a.args[0].localeCompare(b.args[0])).map(fields)).toEqual(expected);
+  } finally { await context.close(); }
+});
+
 test('両方の種付入口で全農が初期選択され、選んだメーカーを圏外でも二重保存して再起動後に保つ', async ({ browser }) => {
   const { context, page } = await openOffline(browser);
   try {
@@ -132,6 +312,8 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
     await page.locator('#status-date').fill(recordDate);
     expect(await page.locator('#status-semen-chips .semen-chip').evaluateAll(buttons => buttons.map(button => button.dataset.age))).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
     await page.locator('#status-semen-chips button[data-age="8"]').click();
+    await expect(page.locator('#status-semen-chips .semen-chip.selected')).toHaveAttribute('data-age', '8');
+    await expect(page.locator('#status-semen-chips .semen-summary')).not.toContainText('自動選択');
     await page.locator('#status-modal .submit-btn').click();
     await expect(page.locator('#status-modal')).toBeHidden();
     await expectDurableCount(page, 1);
@@ -144,6 +326,8 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
     await page.locator('#mating-date').fill(recordDate);
     expect(await page.locator('#mating-semen-chips .semen-chip').evaluateAll(buttons => buttons.map(button => button.dataset.age))).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
     await page.locator('#mating-semen-chips button[data-age="0"]').click();
+    await expect(page.locator('#mating-semen-chips .semen-chip.selected')).toHaveAttribute('data-age', '0');
+    await expect(page.locator('#mating-semen-chips .semen-summary')).not.toContainText('自動選択');
     await page.locator('#mating-modal .submit-btn').click();
     await expect(page.locator('#mating-modal')).toBeHidden();
     await expectDurableCount(page, 2);
@@ -154,6 +338,7 @@ test('両方の種付入口で全農が初期選択され、選んだメーカ�
       { type: 'recordMating', args: ['903', recordDate], maker: 'ハイポーデュロック' }
     ]);
     expect(before.queue.map(op => [op.semenCollectionDate, op.semenAgeDays])).toEqual([['2026-12-03', 8], [recordDate, 0]]);
+    expect(before.backgroundQueue.sort((a, b) => a.args[0].localeCompare(b.args[0])).map(op => [op.semenCollectionDate, op.semenAgeDays])).toEqual([['2026-12-03', 8], [recordDate, 0]]);
     expect(before.backgroundQueue.map(op => op.semenMaker).sort()).toEqual(['ハイポーデュロック', '全農デュロック'].sort());
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expectDurableCount(page, 2);
