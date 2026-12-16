@@ -6,6 +6,7 @@ var Breeding = {
   pendingAction: null,
   moveFormOpen: false,
   heatSignSelected: false,
+  btSaving: false,
 
   /** 繁殖・種後・再発の3リストをペン番号昇順の1本に統合する
       （ブリードテスタ計測をストール順に一筆書きで回れるようにするため） */
@@ -79,8 +80,8 @@ var Breeding = {
       var planned = MatingPlan.isChecked(s.sowNo);
       html += '<div class="card ' + t.cls + (planned ? ' plan-checked' : '') + '" id="' + cardId + '">';
       html += '<div class="card-header">';
-      html += '<span class="sow-no">No.' + s.sowNo + ' <span class="type-chip ' + t.cls + '">' + t.label + '</span></span>';
-      html += '<span class="pen-no">Pen ' + s.penNo + '</span>';
+      html += '<span class="sow-no"><span><small>No.</small>' + s.sowNo + '</span> <span class="type-chip ' + t.cls + '">' + t.label + '</span></span>';
+      html += '<span class="pen-no"><small>Pen</small> ' + s.penNo + '</span>';
       html += '</div>';
 
       if (item.kind === 'postmating') {
@@ -103,7 +104,9 @@ var Breeding = {
           var b = s.btHistory[j];
           // 今日入力したBT値だけ枠の色を変え、どこまで入力したか一目で分かるようにする
           var todayCls = String(b.date || '') === today ? ' bt-today' : '';
-          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ',' + (b.heatSign === true) + ')">' + (b.date || '').slice(5) + ' ' + b.bt + Breeding.heatSignHtml(b.heatSign) + '</span>';
+          html += '<span class="bt-chip bt-deletable' + todayCls + '" onclick="event.stopPropagation();Breeding.confirmDeleteBT(\'' + s.sowNo + '\',\'' + b.date + '\',' + b.bt + ',' + (b.heatSign === true) + ')">' +
+            '<span class="bt-day">' + (b.date || '').slice(5) + '</span> ' +
+            '<span class="bt-reading">' + b.bt + Breeding.heatSignHtml(b.heatSign) + '</span></span>';
         }
         html += '</div>';
       }
@@ -241,6 +244,7 @@ var Breeding = {
   },
 
   openBTModal: function(sowNo) {
+    if (Breeding.btSaving) return;
     Breeding.selectedSow = sowNo;
     document.getElementById('bt-sow-label').textContent = 'No.' + sowNo;
     document.getElementById('bt-value').value = '';
@@ -249,7 +253,37 @@ var Breeding = {
     App.showModal('bt-modal');
   },
 
+  closeBTModal: function() {
+    if (Breeding.btSaving) return;
+    Breeding.selectedSow = null;
+    App.hideModal('bt-modal');
+  },
+
+  // 端末によって送信キーは Enter、改行入力、またはフォーム送信となる。
+  handleBTEnter: function(event) {
+    if (event.defaultPrevented) return;
+    if (event.type === 'keydown') {
+      if (event.key !== 'Enter' && event.keyCode !== 13) return;
+      // Android の 229 は変換中以外にも届くため、改行入力・フォーム送信を妨げない。
+      if (event.keyCode === 229 && !event.isComposing && !event.repeat) return;
+    } else if (event.inputType !== 'insertLineBreak' && event.inputType !== 'insertParagraph') return;
+    event.preventDefault();
+    if (event.repeat || event.isComposing) return;
+    Breeding.submitBT();
+  },
+
+  setBTSaving: function(saving) {
+    Breeding.btSaving = saving;
+    document.getElementById('bt-value').readOnly = saving;
+    document.getElementById('bt-date').readOnly = saving;
+    document.getElementById('bt-heat-sign').disabled = saving;
+    var button = document.getElementById('bt-submit');
+    button.setAttribute('aria-busy', String(saving));
+    button.textContent = saving ? '保存中…' : '記録する';
+  },
+
   submitBT: async function() {
+    if (Breeding.btSaving || Breeding.selectedSow == null) return;
     var btText = document.getElementById('bt-value').value.trim();
     var bt = Number(btText);
     var dateStr = document.getElementById('bt-date').value;
@@ -260,12 +294,17 @@ var Breeding = {
     var heatSign = Breeding.heatSignSelected;
     var args = [sowNo, bt, dateStr];
     if (heatSign) args.push(true);
-    if (!await OfflineSync.enqueueDurably('recordBTValue', args, { applyLocal: function() {
-      Breeding.addBTLocal(sowNo, bt, dateStr, heatSign);
-      ReheatCheck.addBTLocal(sowNo, bt, dateStr, heatSign);
-      PostMating.addBTLocal(sowNo, bt, dateStr, heatSign);
-    } })) return;
-    App.hideModal('bt-modal');
+    Breeding.setBTSaving(true);
+    try {
+      if (!await OfflineSync.enqueueDurably('recordBTValue', args, { applyLocal: function() {
+        Breeding.addBTLocal(sowNo, bt, dateStr, heatSign);
+        ReheatCheck.addBTLocal(sowNo, bt, dateStr, heatSign);
+        PostMating.addBTLocal(sowNo, bt, dateStr, heatSign);
+      } })) return;
+    } finally {
+      Breeding.setBTSaving(false);
+    }
+    Breeding.closeBTModal();
     App.toast(heatSign ? 'BT値と♥発情兆候を記録しました' : 'BT値を記録しました');
   },
 
@@ -476,7 +515,7 @@ var MatingPlan = {
   }
 };
 
-/** 新規入力では種付日を0日齢として、当日〜8日前の精液採取日を選ぶ。 */
+/** 種付日までに入荷した最新便を初期選択し、当日〜8日前の範囲で変更できる。 */
 var SemenCollection = {
   MAX_AGE: 8,
 
@@ -505,14 +544,22 @@ var SemenCollection = {
     return SemenCollection.formatIso(ms + Number(days) * 86400000);
   },
 
+  // 火曜便は月曜採取、土曜便は金曜採取。入荷当日は新しい便の1日齢。
+  deliveryAge: function(matingDate) {
+    var ms = SemenCollection.parseIso(matingDate);
+    if (ms === null) return null;
+    // 日・月・火・水・木・金・土。端末のタイムゾーンに左右されない日付を使う。
+    return [2, 3, 1, 2, 3, 4, 1][new Date(ms).getUTCDay()];
+  },
+
   datesForMating: function(matingDate) {
+    var ms = SemenCollection.parseIso(matingDate);
+    if (ms === null) return [];
     var list = [];
     for (var age = 0; age <= SemenCollection.MAX_AGE; age++) {
-      var date = SemenCollection.addDays(matingDate, -age);
-      if (!date) return [];
       list.push({
         ageDays: age,
-        date: date,
+        date: SemenCollection.formatIso(ms - age * 86400000),
         label: age === 0 ? '当日' : (age + '日前')
       });
     }
@@ -524,23 +571,18 @@ var SemenCollection = {
     return '（精液' + meta.semenAgeDays + '日齢・採取' + String(meta.semenCollectionDate).slice(5) + '）';
   },
 
-  renderHtml: function(matingDate, selectedAge) {
+  renderHtml: function(matingDate, selected, automatic) {
     var dates = SemenCollection.datesForMating(matingDate);
     if (!dates.length) {
-      return '<div class="semen-summary">種付日を選ぶと、採取日をボタンで選べます</div>';
+      return '<div class="semen-summary">種付日を選ぶと採取日が自動で入ります</div>';
     }
-    var selected = null;
-    if (selectedAge === 0 || (selectedAge !== null && selectedAge !== undefined && selectedAge !== '')) {
-      selected = Number(selectedAge);
-    }
-    if (selected !== null && (isNaN(selected) || selected < 0 || selected > SemenCollection.MAX_AGE)) selected = null;
-    var summary = '未選択（空欄のまま記録できます）';
-    if (selected !== null) summary = '採取 ' + dates[selected].date + '（' + selected + '日齢）';
+    var summary = dates[selected] ? (automatic ? '自動選択　' : '') +
+      '採取 ' + dates[selected].date + '（' + selected + '日齢）' : '採取日を確認してください';
     var html = '<div class="semen-summary">' + summary + '</div>';
     for (var i = 0; i < dates.length; i++) {
       var item = dates[i];
       var on = selected === item.ageDays;
-      html += '<button type="button" class="semen-chip' + (on ? ' selected' : '') + '" data-age="' + item.ageDays + '">';
+      html += '<button type="button" class="semen-chip' + (on ? ' selected' : '') + '" data-age="' + item.ageDays + '" aria-pressed="' + on + '">';
       html += item.label + '<small>' + item.date.slice(5).replace('-', '/') + '・' + item.ageDays + '日齢</small>';
       html += '</button>';
     }
@@ -550,20 +592,29 @@ var SemenCollection = {
   mount: function(containerId, matingDate, selectedAge) {
     var container = document.getElementById(containerId);
     if (!container) return;
-    var dates = SemenCollection.datesForMating(matingDate);
-    var age = null;
-    if (selectedAge === 0 || (selectedAge !== null && selectedAge !== undefined && selectedAge !== '')) {
-      age = Number(selectedAge);
-    }
-    if (!dates.length || age === null || isNaN(age) || age < 0 || age > SemenCollection.MAX_AGE) age = null;
-    container.setAttribute('data-mating-date', dates.length ? String(matingDate) : '');
+    var automatic = selectedAge == null || selectedAge === '';
+    var defaultAge = SemenCollection.deliveryAge(matingDate);
+    var age = automatic ? defaultAge : Number(selectedAge);
+    if (defaultAge === null || !Number.isInteger(age) || age < 0 || age > SemenCollection.MAX_AGE) age = null;
+    container.setAttribute('data-mating-date', defaultAge === null ? '' : String(matingDate));
     container.setAttribute('data-age-days', age === null ? '' : String(age));
-    container.innerHTML = SemenCollection.renderHtml(matingDate, age);
+    container.innerHTML = SemenCollection.renderHtml(matingDate, age, automatic);
+  },
+
+  // 同じ日付で input と change が続いたときは手選択を保持する。
+  syncDate: function(containerId, container) {
+    var inputId = container.getAttribute('data-date-input');
+    var input = inputId && document.getElementById(inputId);
+    if (input && input.value !== container.getAttribute('data-mating-date')) {
+      SemenCollection.mount(containerId, input.value, null);
+    }
   },
 
   read: function(containerId) {
     var container = document.getElementById(containerId);
     if (!container) return null;
+    // 種付日の変更イベントが届かなかった場合も、保存前に現在の日付と照合する。
+    SemenCollection.syncDate(containerId, container);
     var ageAttr = container.getAttribute('data-age-days');
     if (ageAttr === null || ageAttr === '') return null;
     var age = Number(ageAttr);
@@ -587,17 +638,14 @@ var SemenCollection = {
       }
       if (!btn) return;
       var age = Number(btn.getAttribute('data-age'));
-      var current = container.getAttribute('data-age-days');
-      var next = current !== '' && Number(current) === age ? null : age;
       var mating = input ? input.value : container.getAttribute('data-mating-date');
-      SemenCollection.mount(containerId, mating, next);
+      if (mating === container.getAttribute('data-mating-date') && String(age) === container.getAttribute('data-age-days')) return;
+      SemenCollection.mount(containerId, mating, age);
     });
     if (input && input.getAttribute('data-semen-bound') !== '1') {
       input.setAttribute('data-semen-bound', '1');
-      var sync = function() {
-        var selected = container.getAttribute('data-age-days');
-        SemenCollection.mount(containerId, input.value, selected === '' || selected === null ? null : Number(selected));
-      };
+      container.setAttribute('data-date-input', dateInputId);
+      var sync = function() { SemenCollection.syncDate(containerId, container); };
       input.addEventListener('change', sync);
       input.addEventListener('input', sync);
     }
