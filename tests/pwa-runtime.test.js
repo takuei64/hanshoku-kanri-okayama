@@ -44,6 +44,23 @@ function runtime({ saved = true, online = true, token = '' } = {}) {
   return { c, elements, scripts, storage, timers, reply, listeners };
 }
 
+test('一覧読込のみ30秒まで待ち、記録送信と通信確認の制限は変えない', () => {
+  for (const [method, options, limit] of [
+    ['getInitialDataCached', {}, 30000], ['refreshAllData', {}, 30000],
+    ['executeQueuedOperation', {}, 15000], ['ping', { timeoutMs: 3500 }, 3500],
+    ['refreshAllData', { timeoutMs: 42000 }, 42000]
+  ]) {
+    const { c, timers, reply } = runtime({ token: 'test' });
+    let ok = false;
+    c.PwaJsonp.call(method, ['test'], () => { ok = true; }, () => assert.fail(method), options);
+    const timer = timers.at(-1);
+    assert.equal(timer.ms, limit, method);
+    reply({ success: true });
+    assert.equal(timer.cleared, true);
+    assert.equal(ok, true);
+  }
+});
+
 test('snapshot opens immediately even when navigator says online and backend never replies', async () => {
   const { c, timers, scripts } = runtime();
   c.PwaShell.init();
