@@ -113,3 +113,26 @@ test('offline movement cannot assign piglet tasks to an unborn sow; an actual lo
   env.c.SowLocation.actionPenTask();
   assert.deepEqual(env.shown, ['pentask-modal']);
 });
+
+test('farrowing vaccine reminders use actual age without changing other work or stored records', () => {
+  const env = frontend([location('71', '1002', '分娩舎', '2026-08-05', '2026-11-27')]);
+  const task = env.c.PenTask;
+  task.setMaster({ farrowingTypes: ['去勢', '豚熱', '離乳後サーコ', '離乳後丹毒生', 'ワクチン未設定'],
+    breedingTypes: [], days: { 去勢: 7, 豚熱: 3, 離乳後サーコ: 21, 離乳後丹毒生: 21, ワクチン未設定: 0 } });
+  task.refreshTargetsLocal();
+  const pen = task.findPen('1002');
+  assert.equal(pen.ageDays, 14);
+  const before = copy(pen);
+  for (const type of ['離乳後サーコ', '離乳後丹毒生']) {
+    assert.deepEqual(copy(task.taskDisplay(pen, type)), { state: 'soon', label: 'あと7日' });
+  }
+  assert.equal(task.taskDisplay(pen, '去勢').label, '✗');
+  assert.equal(task.taskDisplay(pen, '豚熱').label, '11日超過');
+  assert.equal(task.taskDisplay(pen, 'ワクチン未設定').state, 'pending');
+  assert.deepEqual(copy(pen), before);
+  env.c.App.today = () => '2026-11-27';
+  task.refreshTargetsLocal();
+  const newborn = task.findPen('1002');
+  assert.equal(task.taskDisplay(newborn, '去勢').state, 'pending');
+  assert.equal(task.taskDisplay(newborn, '豚熱').label, 'あと3日');
+});
