@@ -396,9 +396,9 @@ body {
 /* 今日入力したBT値：枠の色を変える（どこまで入力したか一目で分かるように） */
 .bt-chip { border: 2px solid transparent; }
 .bt-chip.bt-today { border-color: var(--primary); color: var(--primary-dark); font-weight: 700; }
-/* 日付と測定値を上下に置き、発情兆候があってもスマホの4列を維持する。 */
+/* 日付と測定値を上下に置き、発情兆候があってもスマホの5列を維持する。 */
 #breeding-list .bt-history {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px;
 }
 #breeding-list .bt-chip {
   flex-direction: column; justify-content: center; gap: 1px; min-width: 0;
@@ -408,6 +408,18 @@ body {
 #breeding-list .bt-today .bt-day { color: inherit; }
 #breeding-list .bt-reading { font-size: 17px; line-height: 19px; font-weight: 700; }
 #breeding-list .bt-reading .bt-heat-mark { font-size: 14px; }
+@media (max-width: 599px) {
+  #breeding-list .bt-history { gap: 2px 3px; }
+  #breeding-list .bt-chip { min-height: 38px; padding-block: 1px; gap: 0; }
+  #breeding-list .bt-reading {
+    display: inline-flex; align-items: center; gap: 2px;
+    font-size: 16px; line-height: 18px;
+  }
+  #breeding-list .bt-reading .bt-heat-mark { font-size: 13px; }
+}
+@media (max-width: 349px) {
+  #breeding-list .bt-reading { font-size: 15px; }
+}
 @media (min-width: 600px) {
   #breeding-list .bt-history { grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); }
 }
