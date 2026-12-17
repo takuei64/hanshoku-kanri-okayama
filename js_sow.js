@@ -827,7 +827,9 @@ var Mating = {
     if (!sowNo) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) { App.toast('種付日を確認してください'); return; }
     var maker = SemenMaker.read('mating-maker-chips');
-    var meta = SemenMaker.withMaker(SemenCollection.read('mating-semen-chips'), maker);
+    var collection = SemenCollection.forMating('mating-semen-chips', dateStr);
+    if (!collection) return;
+    var meta = SemenMaker.withMaker(collection, maker);
 
     if (!await OfflineSync.enqueueDurably('recordMating', [sowNo, dateStr], {
       applyLocal: function() { Mating.applyLocal(sowNo, dateStr); },

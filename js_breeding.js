@@ -338,7 +338,8 @@ var Breeding = {
     var dateStr = document.getElementById('status-date').value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) { App.toast('記録日を確認してください'); return; }
     if (action.type === 'mating') {
-      var meta = SemenCollection.read('status-semen-chips');
+      var meta = SemenCollection.forMating('status-semen-chips', dateStr);
+      if (!meta) return;
       var maker = SemenMaker.read('status-maker-chips');
       meta = SemenMaker.withMaker(meta, maker);
       if (!await OfflineSync.enqueueDurably('recordMating', [action.sowNo, dateStr], {
@@ -576,14 +577,17 @@ var SemenCollection = {
     if (!dates.length) {
       return '<div class="semen-summary">種付日を選ぶと採取日が自動で入ります</div>';
     }
-    var summary = dates[selected] ? (automatic ? '自動選択　' : '') +
+    var summary = dates[selected] ? (automatic ? '自動選択　' : '手動選択　') +
       '採取 ' + dates[selected].date + '（' + selected + '日齢）' : '採取日を確認してください';
     var html = '<div class="semen-summary">' + summary + '</div>';
+    var weekday = new Date(SemenCollection.parseIso(matingDate)).getUTCDay();
     for (var i = 0; i < dates.length; i++) {
       var item = dates[i];
       var on = selected === item.ageDays;
+      var day = '日月火水木金土'[(weekday - i + 14) % 7];
       html += '<button type="button" class="semen-chip' + (on ? ' selected' : '') + '" data-age="' + item.ageDays + '" aria-pressed="' + on + '">';
-      html += item.label + '<small>' + item.date.slice(5).replace('-', '/') + '・' + item.ageDays + '日齢</small>';
+      html += item.label + '<span class="collection-weekday">（' + day + '）</span>';
+      html += '<small>' + item.date.slice(5).replace('-', '/') + '・' + item.ageDays + '日齢</small>';
       html += '</button>';
     }
     return html;
@@ -622,6 +626,16 @@ var SemenCollection = {
     var date = SemenCollection.addDays(mating, -age);
     if (!date || age < 0 || age > SemenCollection.MAX_AGE || Math.floor(age) !== age) return null;
     return { semenCollectionDate: date, semenAgeDays: age };
+  },
+
+  // 新しい種付登録では、採取日と日齢がそろった場合だけ保存する。過去の送信待ちは変更しない。
+  forMating: function(containerId, matingDate) {
+    var meta = SemenCollection.read(containerId);
+    if (!meta || meta.semenCollectionDate !== SemenCollection.addDays(matingDate, -meta.semenAgeDays)) {
+      App.toast('精液の採取日を選び直してください');
+      return null;
+    }
+    return meta;
   },
 
   bind: function(containerId, dateInputId) {

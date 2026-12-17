@@ -305,6 +305,15 @@ body {
 }
 .list-item:active { background: #f1f3f4; }
 
+/* 妊娠鑑定では日数と判定ボタンの大きさを保ち、番号だけを少し強調する。 */
+.preg-info { flex: 1 0 auto; font-variant-numeric: tabular-nums; }
+.preg-sow { font-size: 17px; color: var(--primary-dark); }
+.preg-pen { margin-left: 8px; font-size: 15px; font-weight: 600; color: var(--text-sub); }
+@media (max-width: 343px) {
+  #pregcheck-list .list-item { padding-inline: 7px; }
+  #pregcheck-list .btn-move-sm { padding-inline: 9px; }
+}
+
 /* 個体カード セクション */
 .section-title {
   font-size: 14px; font-weight: 700; color: var(--text-sub);
@@ -691,10 +700,12 @@ body {
   border-color: var(--primary);
 }
 .semen-chip.selected small { color: rgba(255,255,255,.92); }
+.semen-chip .collection-weekday { font-size: 13px; }
 @media (max-width: 359px) {
   .semen-chips { gap: 5px; }
   .semen-chip { min-width: 0; min-height: 54px; padding: 5px 1px; }
   .semen-chip small { font-size: 11px; }
+  .semen-chip .collection-weekday { font-size: 12px; }
 }
 
 /* 精液メーカー: 種付モーダルの選択チップ */

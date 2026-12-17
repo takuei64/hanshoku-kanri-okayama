@@ -258,6 +258,74 @@ test('BT値のキーボード送信は無効値や変換中に反応せず、連
   } finally { await context.close(); }
 });
 
+test('妊娠鑑定で番号を少し拡大しても、スマホで種付日・合格・流産・空胎が収まる', async ({ browser }) => {
+  const data = structuredClone(snapshot);
+  data.pregnancyCheckList = [{ sowNo: '4169', penNo: '1011', mateDate: '2026-11-10', days: 35 }];
+  const { context, page } = await openOffline(browser, 'allow', data);
+  try {
+    await page.locator('[data-page="pregcheck"]').click();
+    const row = page.locator('#preg-4169');
+    await expect(row.locator('.preg-sow')).toHaveText('No.4169');
+    await expect(row.locator('.preg-pen')).toHaveText('Pen 1011');
+    await expect(row.locator('.btn-move-sm')).toHaveText(['合格', '流産', '空胎']);
+    await expect(row).toContainText('種付35日目（2026-11-10）');
+    for (const width of [320, 360, 393, 412]) {
+      await page.setViewportSize({ width, height: 800 });
+      const layout = await row.evaluate(el => {
+        const sow = el.querySelector('.preg-sow'), pen = el.querySelector('.preg-pen');
+        const buttons = [...el.querySelectorAll('button')];
+        return {
+          sizes: [sow, pen].map(node => parseFloat(getComputedStyle(node).fontSize)),
+          sameLine: Math.abs(sow.getBoundingClientRect().top - pen.getBoundingClientRect().top) < 5,
+          fits: el.scrollWidth <= el.clientWidth && buttons.every(node => node.getBoundingClientRect().right <= innerWidth),
+          onRow: buttons[0].getBoundingClientRect().top <= pen.getBoundingClientRect().bottom
+        };
+      });
+      expect(layout.sizes).toEqual([17, 15]);
+      expect(layout.sameLine).toBe(true);
+      expect(layout.fits).toBe(true);
+      expect(layout.onRow).toBe(true);
+    }
+  } finally { await context.close(); }
+});
+
+test('火曜に月曜採取の自動選択と前週金曜の手動選択を使い分け、圏外からの復帰後も正しい日齢を送る', async ({ browser }) => {
+  const { context, page } = await openOffline(browser, 'block');
+  try {
+    await page.setViewportSize({ width: 360, height: 820 });
+    for (const no of ['900', '903']) {
+      await page.locator('#card-' + no + ' .btn-mate').click();
+      await page.locator('#status-date').fill('2026-12-15');
+      const chips = page.locator('#status-semen-chips');
+      const summary = chips.locator('.semen-summary');
+      await expect(summary).toContainText('自動選択');
+      await expect(summary).toContainText('2026-12-14（1日齢）');
+      await expect(chips.locator('.selected')).toContainText('1日前（月）');
+      if (no === '903') {
+        await chips.getByRole('button', { name: /4日前（金）/ }).click();
+        await expect(summary).toContainText('手動選択');
+        await expect(summary).toContainText('2026-12-11（4日齢）');
+        await expect(chips.locator('.selected')).toContainText('4日前（金）');
+      }
+      await page.locator('#status-modal .submit-btn').click();
+      await expect(page.locator('#status-modal')).toBeHidden();
+    }
+    await expectDurableCount(page, 2);
+    const delivered = [];
+    await context.route('**/mock-backend**', route => fulfillMock(route, delivered));
+    await context.setOffline(false);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
+      window.dispatchEvent(new Event('online'));
+    });
+    await expect(page.locator('#sync-status')).toHaveText('同期済');
+    expect(delivered.map(op => [op.args, op.semenCollectionDate, op.semenAgeDays])).toEqual([
+      [['900', '2026-12-15'], '2026-12-14', 1],
+      [['903', '2026-12-15'], '2026-12-11', 4]
+    ]);
+  } finally { await context.close(); }
+});
+
 test('両方の種付入口で直近の火曜・土曜入荷分の採精日を自動選択し、手動変更なしで圏外保存できる', async ({ browser }) => {
   const { context, page } = await openOffline(browser);
   try {
