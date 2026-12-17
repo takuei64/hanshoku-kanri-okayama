@@ -20,9 +20,9 @@ var PregCheck = {
     for (var i = 0; i < PregCheck.list.length; i++) {
       var s = PregCheck.list[i];
       html += '<div class="list-item" id="preg-' + s.sowNo + '" style="flex-wrap:wrap;gap:6px">';
-      html += '<div style="flex:1">';
-      html += '<strong style="color:var(--primary)">No.' + s.sowNo + '</strong>';
-      html += '<span style="font-size:12px;color:var(--text-sub);margin-left:8px">Pen ' + s.penNo + '</span>';
+      html += '<div class="preg-info">';
+      html += '<strong class="preg-sow">No.' + s.sowNo + '</strong>';
+      html += '<span class="preg-pen">Pen ' + s.penNo + '</span>';
       html += '<div style="font-size:12px;color:var(--text-sub);margin-top:2px">種付' + s.days + '日目（' + s.mateDate + '）</div>';
       html += '</div>';
       html += '<div style="display:flex;gap:4px">';
