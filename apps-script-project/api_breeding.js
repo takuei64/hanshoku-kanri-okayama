@@ -10,7 +10,7 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_pregcheck20';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_weaningLots';
 var CACHE_KEY_MATING = 'matingMap_v5';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
@@ -156,15 +156,15 @@ function getInitialData_() {
   var nursingList = buildNursingList_(ss, currentRows);
   var semenMakers = readSemenMakers_(ss, false);
   attachSemenMakers_(ss, farrowingList, semenMakers);
-  var penTaskList = buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap);
+  var config = getPenTaskConfig_(ss);
+  var penTaskList = buildPenTaskList_(ss, parsed, latestFarrowingMap, latestMatingMap, config);
   var penMaster = getSheetData(ss, 'ペンマスタ');
   var penList = [];
   for (var p = 1; p < penMaster.length; p++) {
     var pen = normalizePenNo(penMaster[p][0]);
     if (pen) penList.push({ penNo: pen, area: String(penMaster[p][1] || '') });
   }
-  var config = getPenTaskConfig_(ss);
-  var penTaskConfig = { farrowingTypes: config.farrowingTypes, breedingTypes: config.breedingTypes, days: config.days };
+  var penTaskConfig = publicPenTaskConfig_(config);
   var sowCards = buildOfflineSowCards_(ss, currentRows);
   attachReproductiveHistory_(ss, [morningList, postMatingList, reheatCheckList, pregnancyCheckList]);
   return { morningList: morningList, locationList: locationList, farrowingList: farrowingList, postMatingList: postMatingList, reheatCheckList: reheatCheckList, pregnancyCheckList: pregnancyCheckList, accidentList: accidentList, nursingList: nursingList, semenMakers: semenMakers, penTaskList: penTaskList, penList: penList, penTaskConfig: penTaskConfig, sowCards: sowCards, sowMasterReadOnly: isSowMasterReadOnly_(ss) };

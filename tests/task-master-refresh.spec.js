@@ -129,39 +129,120 @@ test('交配舎のワクチン3列が幅360pxに収まり、7日前・当日・�
   } finally { await context.close(); }
 });
 
-test('分娩舎は去勢と豚熱だけ事前に残日数を示し、4項目とも当日以降は一覧と登録画面で×を示す', async ({ browser }) => {
-  const config = { ...master, farrowingTypes: ['去勢', '豚熱', '離乳後サーコ', '離乳後丹毒生'],
-    days: { ...master.days, 去勢: 7, 豚熱: 3, 離乳後サーコ: 21, 離乳後丹毒生: 21 } };
-  const initial = snapshot(config);
-  for (const [i, age] of [0, 3, 7, 8, 21, 22, 14, 20].entries()) {
+const weaningTypes = ['離乳後サーコ', '離乳後丹毒生'];
+const legacyPigletConfig = { ...master, farrowingTypes: ['去勢', '豚熱', ...weaningTypes],
+  days: { ...master.days, 去勢: 7, 豚熱: 3, 離乳後サーコ: 21, 離乳後丹毒生: 21 } };
+const pigletConfig = { ...master, farrowingTypes: ['去勢', '豚熱'], weaningTypes,
+  days: { ...master.days, 去勢: 7, 豚熱: 3, 離乳後サーコ: 7, 離乳後丹毒生: 7 } };
+
+test('従来の設定が残っていても、離乳前の分娩舎には去勢と豚熱の2項目だけを表示する', async ({ browser }) => {
+  const initial = snapshot(legacyPigletConfig);
+  for (const [i, age] of [0, 3, 7, 8, 21, 22].entries()) {
     const penNo = String(1001 + i);
     initial.penList.push({ penNo, area: '分娩舎' });
     initial.locationList.push({ penNo, area: '分娩舎', sowNo: String(901 + age), latestFarrowingDate: day(-age) });
   }
   const { context, page, control } = await setup(browser, initial);
-  control.master = config;
+  control.master = legacyPigletConfig;
   try {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.locator('[data-page="pentask"]').click();
     await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
-    const rows = page.locator('#pentask-list .pentask-table:not(.pentask-table-breeding) tbody tr');
+    const table = page.locator('#pentask-list .pentask-table-farrowing');
+    await expect(table.locator('th')).toHaveCount(5);
+    await expect(table).not.toContainText(/サーコ|丹毒/);
+    await expect(page.locator('.pentask-table-weaning tbody tr')).toHaveCount(0);
+    const rows = table.locator('tbody tr');
     await expect(rows.nth(0).locator('.pt-soon')).toHaveText(['あと7日', 'あと3日']);
     await expect(rows.nth(1).locator('.pt-soon')).toHaveText('あと4日');
     await expect(rows.nth(1).locator('.pt-today')).toHaveText('×');
     await expect(rows.nth(2).locator('.pt-today')).toHaveText('×');
     await expect(rows.nth(2).locator('.pt-overdue')).toHaveText('×');
     await expect(rows.nth(3).locator('.pt-overdue')).toHaveText(['×', '×']);
-    await expect(rows.nth(4).locator('.pt-today')).toHaveText(['×', '×']);
-    await expect(rows.nth(5).locator('.pt-overdue.pt-cross')).toHaveText(['×', '×', '×', '×']);
-    for (const i of [6, 7]) {
-      await expect(rows.nth(i).locator('.pt-pending')).toHaveText(['－', '－']);
-      await expect(rows.nth(i).locator('.pt-soon')).toHaveCount(0);
-    }
-    await rows.nth(7).click();
-    await expect(page.locator('#pentask-checks .pt-deadline')).toHaveText(['×', '×']);
-    await page.locator('#pentask-modal .modal-close').click();
+    await expect(rows.nth(5).locator('.pt-overdue.pt-cross')).toHaveText(['×', '×']);
     await rows.nth(4).click();
-    await expect(page.locator('#pentask-checks .pt-deadline.pt-cross')).toHaveText(['×', '×', '×', '×']);
+    await expect(page.locator('#pentask-checks input')).toHaveCount(2);
+    await expect(page.locator('#pentask-checks .pt-deadline.pt-cross')).toHaveText(['×', '×']);
+  } finally { await context.close(); }
+});
+
+test('離乳日でまとめた頭数と7日後の×が母豚移動後も残り、圏外で接種・再起動・取消ができる', async ({ browser }) => {
+  const initial = snapshot(legacyPigletConfig);
+  const today = '2026-12-24', key = '離乳:2026-12-17';
+  // 母豚2頭が別々の繁殖ペンに移動済み。同じ日の離乳はひとまとめにし、導入前日の離乳は含めない。
+  for (const [sowNo, penNo, date, weaned] of [
+    ['77', '18', '2026-12-17', 6], ['72', '19', '2026-12-17', 9],
+    ['83', '21', '2026-12-18', 10], ['84', '22', '2026-12-16', 12]
+  ]) {
+    initial.locationList.push({ sowNo, penNo, area: '繁殖舎', latestMoveDate: date,
+      latestMatingDate: '2026-12-23', latestFarrowingDate: '2026-11-23', status: '通常' });
+    initial.nursingList.push({ sowNo, penNo, area: '繁殖舎', farrowDate: '2026-11-23',
+      weaning: { date, weaned, deaths: 0 }, currentCount: weaned, events: [] });
+  }
+  // 母豚がすでに一覧外の群はサーバーの記録を使う。元ペン・哺乳一覧には依存しない。
+  initial.penTaskList.push({ penNo: '離乳:2026-12-19', areaType: 'weaning', startDate: '2026-12-19', startSource: 'weaning',
+    sows: ['55'], counts: { 55: 5 }, headCount: 5, ageDays: 5, taskTypes: weaningTypes,
+    tasks: { 離乳後サーコ: { state: 'done', date: '2026-12-23', dueDay: 7 }, 離乳後丹毒生: { state: 'pending', date: '', dueDay: 7 } } });
+  const { context, page, control } = await setup(browser, initial);
+  control.master = pigletConfig;
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const tab = page.locator('[data-page="pentask"]');
+    const openTasks = async () => {
+      await page.evaluate(date => { App.today = () => date; }, today);
+      await tab.click();
+    };
+    await openTasks();
+    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    const table = page.locator('#pentask-list .pentask-table-weaning');
+    const rows = table.locator('tbody tr');
+    await expect(rows).toHaveCount(3);
+    const before = rows.filter({ hasText: '10頭' });
+    const due = rows.filter({ hasText: '15頭' });
+    const previous = rows.filter({ has: page.getByRole('cell', { name: '5頭', exact: true }) });
+    await expect(before.locator('.pt-pending')).toHaveText(['－', '－']);
+    await expect(table.locator('.pt-soon')).toHaveCount(0);
+    await expect(due.locator('td')).toHaveText(['12/17', '15頭', '12/24', '×', '×']);
+    await expect(due.locator('.pt-today.pt-cross')).toHaveCount(2);
+    await expect(previous.locator('.pt-done')).toHaveCount(1);
+    await expect(previous.locator('.pt-pending')).toHaveText('－');
+    expect(await table.evaluate(el => el.getBoundingClientRect().right <= innerWidth &&
+      [...el.querySelectorAll('td')].every(cell => cell.scrollWidth <= cell.clientWidth + 1))).toBe(true);
+
+    await page.evaluate(() => localStorage.setItem('task-master-offline', '1'));
+    await due.click();
+    const modal = page.locator('#pentask-modal');
+    for (const text of ['2026-12-17', '15頭', '72', '77']) await expect(modal.locator('#pentask-pen-label')).toContainText(text);
+    const vaccine = name => modal.locator('input[value="' + name + '"]');
+    await vaccine(weaningTypes[0]).check();
+    await modal.locator('#pentask-date').fill(today);
+    await modal.locator('.submit-btn').click();
+    await expect(modal).toBeHidden();
+    const pending = () => page.evaluate(key => OfflineSync.loadQueue().filter(op => op.args[0] === key)
+      .map(op => [op.type, op.args]), key);
+    const recorded = ['recordPenTasks', [key, [weaningTypes[0]], today]];
+    await expect.poll(pending).toEqual([recorded]);
+    await page.reload();
+    await openTasks();
+    await expect(rows).toHaveCount(3);
+    await expect(due.locator('.pt-done')).toHaveCount(1);
+    await expect(due.locator('.pt-today.pt-cross')).toHaveText('×');
+    await due.click();
+    await expect(vaccine(weaningTypes[0])).toBeDisabled();
+    await expect(vaccine(weaningTypes[1])).toBeEnabled();
+    page.once('dialog', dialog => dialog.accept());
+    await modal.locator('.pt-undo').click();
+    await expect.poll(pending).toEqual([recorded, ['deletePenTask', [key, weaningTypes[0], today]]]);
+    await expect(due.locator('.pt-today.pt-cross')).toHaveCount(2);
+    await expect(previous.locator('.pt-done')).toHaveCount(1);
+    await modal.locator('.modal-close').click();
+    await page.evaluate(() => {
+      App.today = () => '2026-12-25';
+      window.dispatchEvent(new Event('focus'));
+    });
+    await expect(due.locator('.pt-overdue.pt-cross')).toHaveCount(2);
+    await expect(before.locator('.pt-today.pt-cross')).toHaveCount(2);
+    expect(control.initialRequests).toBe(0);
   } finally { await context.close(); }
 });
 

@@ -595,6 +595,10 @@ body {
 .pentask-table-breeding th:nth-child(1) { width: 10%; }
 .pentask-table-breeding th:nth-child(2),
 .pentask-table-breeding th:nth-child(3) { width: 13%; }
+.pentask-table-weaning { table-layout: fixed; }
+.pentask-table-weaning th, .pentask-table-weaning td { padding: 10px 2px; }
+.pentask-table-weaning th { font-size: 11px; }
+#pentask-pen-label { white-space: pre-line; overflow-wrap: anywhere; }
 .pt-sow-number { display: inline-block; white-space: nowrap; }
 .pt-task-name { display: block; white-space: normal; overflow-wrap: anywhere; }
 .pt-task-dose { display: block; margin-top: 3px; font-size: 11px; color: var(--text); }
@@ -626,6 +630,7 @@ body {
 }
 .pt-cross { font: 700 20px/16px Arial, sans-serif; }
 .pt-undo {
+  border: 0; cursor: pointer;
   cursor: pointer; padding: 8px 12px;
   background: #fce8e6; color: var(--danger);
   border-radius: 8px; margin-left: 6px;

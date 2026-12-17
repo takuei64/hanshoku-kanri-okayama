@@ -77,3 +77,140 @@ test('a full initial read keeps same-cycle disabled completions for later re-ena
   assert.equal(pen.tasks['前周期'],undefined);
   assert.equal(env.writes.length,0);
 });
+
+const weaningTypes = ['離乳後サーコ', '離乳後丹毒生'];
+const lotKey = '離乳:2026-12-17';
+const treatmentDate = '2026-12-24';
+const doseName = 'ポーシリスSTREPSUIS　1回目';
+
+function lotFixture(legacy = false) {
+  const env = masterFixture();
+  const FarmDate = env.api.Date, now = Date.parse(treatmentDate + 'T12:00:00+09:00');
+  // Move this fixture's clock only. Existing cells created by day() are still FarmDate values.
+  env.api.Date = class LotDate extends FarmDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+    static [Symbol.hasInstance](value) { return value instanceof FarmDate; }
+  };
+  env.sheets['分娩'].rows[1][1] = day('2026-12-17');
+  env.sheets['作業マスタ'].rows.push(
+    ['分娩舎', '豚熱', 3, 2, true],
+    ...weaningTypes.map((type, i) => [legacy ? '分娩舎' : '離乳舎', type, legacy ? 21 : 7, i + 3, true]),
+    ['繁殖舎', doseName, 79, 5, true], ['繁殖舎', 'ARBP', 93, 6, true]);
+  // TEST-B has moved to a breeding pen and TEST-D has no current pen at all.
+  env.sheets['離乳'].rows.push(
+    ['TEST-H', day('2026-12-16'), 11],
+    ['TEST-B', day('2026-12-17'), 6], ['TEST-D', day('2026-12-17'), 9],
+    ['TEST-E', day('2026-12-17'), 0], ['TEST-F', day('2026-12-18'), 8],
+    ['TEST-G', day('2026-12-19'), 0]);
+  env.sheet('ペン作業', [['日付', 'ペンNo', '作業種別', '接種ロット', '頭数', '接種内容', '針種']]);
+  return env;
+}
+
+function findLot(data, penNo = lotKey) {
+  return data.penTaskList.find(row => row.areaType === 'weaning' && row.penNo === penNo);
+}
+
+test('actual weaning dates produce independent lots on both legacy and current task masters', () => {
+  for (const legacy of [true, false]) {
+    const env = lotFixture(legacy);
+    const config = env.api.getPenTaskMaster('mock-token');
+    assert.deepEqual(plain(config.farrowingTypes), ['去勢', '豚熱']);
+    assert.deepEqual(plain(config.weaningTypes), weaningTypes);
+    for (const type of weaningTypes) assert.equal(config.days[type], 7);
+    const data = env.api.getInitialData_();
+    assert.deepEqual(plain(data.penTaskList.filter(row => row.areaType === 'weaning').map(row => row.penNo)).sort(),
+      [lotKey, '離乳:2026-12-18']);
+    const lot = findLot(data);
+    assert.equal(lot.startDate, '2026-12-17');
+    assert.equal(lot.ageDays, 7);
+    assert.equal(lot.headCount, 15);
+    assert.deepEqual(plain(lot.counts), { 'TEST-B': 6, 'TEST-D': 9 });
+    assert.deepEqual(plain(lot.sows).sort(), ['TEST-B', 'TEST-D']);
+    assert.deepEqual(plain(lot.taskTypes), weaningTypes);
+    for (const type of weaningTypes) {
+      assert.equal(lot.tasks[type].dueDay, 7);
+      assert.equal(lot.tasks[type].state, 'overdue');
+      assert.equal(findLot(data, '離乳:2026-12-18').tasks[type].state, 'pending');
+    }
+    assert.deepEqual(plain(data.penTaskList.find(row => row.penNo === '1001').taskTypes), ['去勢', '豚熱']);
+    assert.equal(env.writes.length, 0);
+  }
+});
+
+test('weaning doses persist across refresh, deduplicate retries and undo independently with their needle records', () => {
+  const env = lotFixture(), rows = env.sheets['ペン作業'].rows;
+  const saved = env.send('recordPenTasks', [lotKey, weaningTypes, treatmentDate]);
+  assert.equal(saved.result.success, true, saved.result.error);
+  assert.equal(env.api.executeQueuedOperation(saved.operation, 'mock-token').duplicate, true);
+  assert.equal(env.send('recordPenTasks', [lotKey, [weaningTypes[0]], treatmentDate]).result.success, false);
+  assert.equal(rows.length, 3);
+  for (const type of weaningTypes) {
+    const row = rows.find(r => r[2] === type);
+    assert.equal(env.api.toDateString(row[0]), treatmentDate);
+    assert.equal(row[1], lotKey);
+    assert.match(row[3], /離乳.*2026-12-17/);
+    assert.equal(row[4], 15);
+    assert.ok(row[5].includes(type.replace('離乳後', '')));
+    assert.equal(row[6], 18);
+  }
+  const fresh = env.api.getInitialData_();
+  env.cache.set(env.api.CACHE_KEY_INITIAL, JSON.stringify(fresh));
+  const cached = env.api.getInitialDataCached_();
+  for (const data of [fresh, cached]) {
+    const lot = findLot(data);
+    assert.deepEqual(plain(lot.taskTypes), weaningTypes);
+    for (const type of weaningTypes) {
+      assert.equal(lot.tasks[type].date, treatmentDate);
+      assert.equal(lot.tasks[type].state, 'done');
+      assert.equal(findLot(data, '離乳:2026-12-18').tasks[type].state, 'pending');
+    }
+  }
+  const undo = env.send('deletePenTask', [lotKey, weaningTypes[0], treatmentDate]);
+  assert.equal(undo.result.success, true, undo.result.error);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1][2], weaningTypes[1]);
+  const after = findLot(env.api.getInitialDataCached_());
+  assert.equal(after.tasks[weaningTypes[0]].state, 'overdue');
+  assert.equal(after.tasks[weaningTypes[1]].state, 'done');
+});
+
+test('an invalid lot, a mixed batch or an injection before weaning must not leave a partial treatment', () => {
+  const env = lotFixture();
+  for (const args of [
+    ['離乳:2026-12-20', weaningTypes, treatmentDate],
+    ['離乳:2026-12-19', weaningTypes, treatmentDate],
+    [lotKey, [weaningTypes[0], '豚熱'], treatmentDate],
+    [lotKey, weaningTypes, '2026-12-16']
+  ]) {
+    const { result } = env.send('recordPenTasks', args);
+    assert.equal(result.success, false, String(args));
+    assert.equal(result.retryable, false, result.error);
+    assert.equal(env.sheets['ペン作業'].rows.length, 1);
+  }
+});
+
+test('needle values reflect the treated group, and a kana-width edit does not reset a completed dose', () => {
+  const env = lotFixture(), rows = env.sheets['ペン作業'].rows;
+  env.sheets['種付'].rows.push(['TEST-B', day('2026-09-22')]);
+  for (const [pen, types] of [['1001', ['去勢', '豚熱']], ['1', [doseName, 'ARBP']]]) {
+    const { result } = env.send('recordPenTasks', [pen, types, treatmentDate]);
+    assert.equal(result.success, true, result.error);
+  }
+  for (const [type, count, medicine, gauge] of [
+    ['去勢', 10, '鉄剤', 20], ['豚熱', 10, '豚熱', 20],
+    [doseName, 1, 'STREPSUIS', 16], ['ARBP', 1, 'ARBP', 16]
+  ]) {
+    const row = rows.find(r => r[2] === type);
+    assert.ok(row[3]);
+    assert.equal(row[4], count);
+    assert.ok(row[5].includes(medicine), row[5]);
+    assert.equal(row[6], gauge);
+  }
+  const renamed = 'ﾎﾟｰｼﾘｽSTREPSUIS　1回目';
+  env.sheets['作業マスタ'].rows.find(row => row[1] === doseName)[1] = renamed;
+  const sow = env.api.getInitialData_().penTaskList.find(row => row.penNo === '1');
+  assert.equal(sow.tasks[renamed].state, 'done');
+  assert.equal(sow.tasks[renamed].date, treatmentDate);
+  assert.equal(rows.length, 5);
+});
