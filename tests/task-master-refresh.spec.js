@@ -88,6 +88,77 @@ test('未送信と要確認が残っても作業マスターだけ自動取得�
   } finally { await context.close(); }
 });
 
+test('交配舎のワクチン3列が幅360pxに収まり、7日前・当日・翌日と接種済みを区別する', async ({ browser }) => {
+  const initial = snapshot(master);
+  const boundaries = [
+    [8, 'pending', '－'],
+    ...[7, 6, 5, 4, 3, 2, 1].map(days => [days, 'soon', 'あと' + days + '日']),
+    [0, 'today', '本日'], [-1, 'overdue', '1日超過']
+  ];
+  // Pen 1には1回目の接種記録がある。ほかのペンは種付日だけで各境界を再現する。
+  const cases = [];
+  for (const [dueDay, columns] of [[79, [3]], [93, [4, 5]]]) {
+    for (const [remaining, state, text] of boundaries) {
+      const penNo = String(initial.locationList.length + 1);
+      initial.penList.push({ penNo, area: '繁殖舎' });
+      initial.locationList.push({ ...initial.locationList[0], penNo, sowNo: String(900 + Number(penNo)),
+        latestMatingDate: day(remaining - dueDay) });
+      cases.push({ penNo, columns, state, text });
+    }
+  }
+  const { context, page } = await setup(browser, initial);
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.locator('[data-page="pentask"]').click();
+    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    const table = page.locator('#pentask-list .pentask-table-breeding');
+    const rows = table.locator('tbody tr');
+    await expect(rows).toHaveCount(cases.length + 1);
+    await expect(rows.first().locator('td.pt-done')).toHaveText(completedDate.slice(5));
+    for (const { penNo, columns, state, text } of cases) {
+      const cells = rows.nth(Number(penNo) - 1).locator('td');
+      await expect(cells.first()).toHaveText(penNo);
+      for (const column of columns) {
+        await expect(cells.nth(column)).toHaveClass(new RegExp('\\bpt-' + state + '\\b'));
+        await expect(cells.nth(column)).toHaveText(text);
+      }
+    }
+    await expect(table.locator('th').last()).toHaveText('ARBP');
+    expect(await table.evaluate(el => el.getBoundingClientRect().right <= innerWidth &&
+      [...el.querySelectorAll('td')].every(cell => cell.scrollWidth <= cell.clientWidth + 1))).toBe(true);
+  } finally { await context.close(); }
+});
+
+test('圏外で日付が変わっても画面復帰時にARBPの残日数を更新し、チェックと入力日を保持する', async ({ browser }) => {
+  const { context, page, control } = await setup(browser, snapshot(master));
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.evaluate(() => localStorage.setItem('task-master-offline', '1'));
+    await page.locator('[data-page="pentask"]').click();
+    const row = page.locator('#pentask-list tbody tr');
+    const arbp = row.locator('td').last();
+    await expect(arbp).toHaveText('あと3日');
+    await row.click();
+    const label = page.locator('#pentask-checks label').filter({ hasText: 'ARBP' });
+    await expect(label).toContainText('あと3日');
+    const check = label.locator('input');
+    await check.check();
+    const entered = day(-1);
+    await page.locator('#pentask-date').fill(entered);
+    for (const [offset, text] of [[2, 'あと1日'], [3, '本日'], [4, '1日超過']]) {
+      await page.evaluate(today => {
+        App.today = () => today;
+        window.dispatchEvent(new Event('focus'));
+      }, day(offset));
+      await expect(arbp).toHaveText(text);
+      await expect(label).toContainText(text);
+      await expect(check).toBeChecked();
+      await expect(page.locator('#pentask-date')).toHaveValue(entered);
+    }
+    expect(control.requests.filter(r => r.method === 'getPenTaskMaster')).toHaveLength(0);
+  } finally { await context.close(); }
+});
+
 test('作業モーダルで選択中の項目と実施日を保ったまま新しいマスター項目を反映する', async ({ browser }) => {
   const initialMaster = { farrowingTypes: [], breedingTypes: [types[0]], days: { [types[0]]: 79 } };
   const { context, page, control } = await setup(browser, snapshot(initialMaster, false));
