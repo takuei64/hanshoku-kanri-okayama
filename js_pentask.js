@@ -205,17 +205,24 @@ var PenTask = {
   taskDisplay: function(pen, type) {
     var task = pen.tasks[type] || {};
     if (task.state === 'done') return { state: 'done', label: (task.date || '').slice(5) };
-    // 交配舎は母豚ワクチン。分娩舎には去勢などの処置も含まれる。
-    var vaccine = pen.areaType === 'breeding' || /ワクチン|予防接種|豚熱|サーコ|丹毒/.test(type);
-    if (vaccine && task.dueDay > 0) {
+    // 分娩舎の4項目は当日から「×」。離乳後の2項目は事前の予告を出さない。
+    var noPreview = pen.areaType === 'farrowing' && /^(離乳後サーコ|離乳後丹毒生)$/.test(type);
+    var useCross = noPreview || (pen.areaType === 'farrowing' && /^(去勢|豚熱)$/.test(type));
+    var scheduled = useCross || pen.areaType === 'breeding' || /ワクチン|予防接種|豚熱|サーコ|丹毒/.test(type);
+    if (scheduled && task.dueDay > 0) {
       var days = task.dueDay - pen.ageDays;
-      if (days > 0 && days <= 7) return { state: 'soon', label: 'あと' + days + '日' };
+      if (!noPreview && days > 0 && days <= 7) return { state: 'soon', label: 'あと' + days + '日' };
+      if (useCross && days <= 0) return { state: days === 0 ? 'today' : 'overdue', label: '×' };
       if (days === 0) return { state: 'today', label: '本日' };
       if (days < 0) return { state: 'overdue', label: -days + '日超過' };
-    } else if (!vaccine && task.state === 'overdue') {
+    } else if (!scheduled && task.state === 'overdue') {
       return { state: 'overdue', label: '✗', detail: '期限超過' };
     }
     return { state: 'pending', label: '－' };
+  },
+
+  displayClass: function(display) {
+    return 'pt-' + display.state + (display.label === '×' ? ' pt-cross' : '');
   },
 
   renderGroup: function(rows, areaType) {
@@ -260,7 +267,7 @@ var PenTask = {
       html += '<td>' + p.ageDays + '日' + ageMark + '</td>';
       for (var t = 0; t < taskTypes.length; t++) {
         var display = PenTask.taskDisplay(p, taskTypes[t]);
-        html += '<td class="pt-' + display.state + '">' + display.label + '</td>';
+        html += '<td class="' + PenTask.displayClass(display) + '">' + display.label + '</td>';
       }
       html += '</tr>';
     }
@@ -312,7 +319,7 @@ var PenTask = {
         labelExtra = ' <span style="color:var(--success);font-size:11px">実施済 ' + t.date +
           ' <span class="pt-undo" onclick="event.stopPropagation();PenTask.undo(\'' + type + '\',\'' + (t.date || '') + '\')">取消</span></span>';
       } else if (display.state !== 'pending') {
-        labelExtra = '<span class="pt-deadline pt-' + display.state + '">' + (display.detail || display.label) + '</span>';
+        labelExtra = '<span class="pt-deadline ' + PenTask.displayClass(display) + '">' + (display.detail || display.label) + '</span>';
       }
       html += '<label class="pt-check-row">';
       html += '<input type="checkbox" name="pentask-type" value="' + type + '"' + (disabled ? ' disabled' : selected.indexOf(type) >= 0 ? ' checked' : '') + '>';

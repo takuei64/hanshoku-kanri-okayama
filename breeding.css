@@ -624,6 +624,7 @@ body {
   flex: none; margin-left: auto; padding: 4px 7px; border-radius: 6px;
   font-size: 13px; white-space: nowrap;
 }
+.pt-cross { font: 700 20px/16px Arial, sans-serif; }
 .pt-undo {
   cursor: pointer; padding: 8px 12px;
   background: #fce8e6; color: var(--danger);
