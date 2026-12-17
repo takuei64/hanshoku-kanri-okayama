@@ -798,16 +798,30 @@ var Mating = {
   applyLocal: function(sowNo, dateStr) {
     var sow = SowLocation.findSow(sowNo);
     if (!sow) return;
-    // A backdated entry must not replace a newer mating, birth, or known empty diagnosis.
-    if ((sow.latestMatingDate && sow.latestMatingDate > dateStr) ||
-        (sow.latestFarrowingDate && sow.latestFarrowingDate > dateStr) ||
-        (sow.emptyDate && sow.emptyDate > dateStr)) return;
+    // 過去分・同日分の追加で、それ以降に登録した判定や分娩を消さない。
+    if (sow.latestMatingDate >= dateStr) return;
     sow.latestMatingDate = dateStr;
+    sow.mateDays = Math.max(0, Math.floor((Date.parse(App.today()) - Date.parse(dateStr)) / 86400000));
+    if (sow.latestFarrowingDate >= dateStr) return;
+    sow.info = '種付' + sow.mateDays + '日目';
+    if (sow.emptyDate >= dateStr || sow.pregnancyDoneDate >= dateStr) {
+      PenTask.refreshTargetsLocal();
+      SowLocation.renderRelated();
+      return;
+    }
     sow.status = '通常';
     sow.matingStatus = '通常';
     sow.emptyDate = '';
-    sow.mateDays = Math.max(0, Math.floor((Date.parse(App.today()) - Date.parse(dateStr)) / 86400000));
-    sow.info = '種付' + sow.mateDays + '日目';
+    sow.pregnancyDoneDate = '';
+    // 再種付した母豚を前回の種付日で鑑定しないよう、通信待ちでも一覧を更新する。
+    var otherSow = function(row) { return String(row.sowNo) !== String(sowNo); };
+    if (sow.mateDays < PregCheck.startDays) {
+      PregCheck.list = PregCheck.list.filter(otherSow);
+    } else {
+      var row = PregCheck.list.find(function(item) { return !otherSow(item); });
+      if (row) { row.mateDate = dateStr; row.days = sow.mateDays; }
+    }
+    if (sow.mateDays < 15) ReheatCheck.list = ReheatCheck.list.filter(otherSow);
     PenTask.refreshTargetsLocal();
     SowLocation.renderRelated();
   },

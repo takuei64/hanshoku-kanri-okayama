@@ -350,7 +350,9 @@ var Breeding = {
       if (!await OfflineSync.enqueueDurably('recordStatusChange', [action.sowNo, action.status, dateStr], { applyLocal: function() {
         if (action.status === '流産') Breeding.applyAbortionLocal(action.sowNo, dateStr);
         else if (action.status === '廃用') SowLocation.removeSowLocal(action.sowNo);
-        else Breeding.removeCard(action.sowNo);
+        else if (action.status === '妊娠鑑定済') {
+          if (PregCheck.finishLocal(action.sowNo, action.status, dateStr)) Breeding.removeCard(action.sowNo);
+        } else Breeding.removeCard(action.sowNo);
       } })) return;
       App.toast(action.status + ' を記録しました');
     }
@@ -368,6 +370,7 @@ var Breeding = {
         if (String(row.sowNo) === sowNo) {
           Object.keys(row).forEach(function(key) { source[key] = row[key]; });
           row.status = '流産';
+          if (owner === SowLocation) row.emptyDate = dateStr;
         }
       });
       if (owner !== SowLocation) owner.list = owner.list.filter(function(row) { return String(row.sowNo) !== sowNo; });
