@@ -2,7 +2,7 @@
 
 importScripts('./pwa-config.js', './sync-store.js', './auth-client.js');
 
-const CACHE_NAME = 'breeding-okayama-pwa-v17-breeding-mobile';
+const CACHE_NAME = 'breeding-okayama-pwa-v18-pregcheck-mobile';
 const BASE_PATH = '/hanshoku-kanri-okayama/';
 const APP_SHELL = [
   '', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
