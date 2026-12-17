@@ -2,7 +2,7 @@
 
 importScripts('./pwa-config.js', './sync-store.js', './auth-client.js');
 
-const CACHE_NAME = 'breeding-okayama-pwa-v22-piglet-tasks';
+const CACHE_NAME = 'breeding-okayama-pwa-v23-weaning-lots';
 const BASE_PATH = '/hanshoku-kanri-okayama/';
 const APP_SHELL = [
   '', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
