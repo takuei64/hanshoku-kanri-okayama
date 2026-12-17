@@ -602,7 +602,8 @@ body {
 .pentask-table tr { cursor: pointer; }
 .pentask-table tr:active td { background: #f1f3f4; }
 .pt-done { background: #e6f4ea; color: #137333; font-weight: 600; }
-.pt-overdue { background: #fce8e6; color: var(--danger); font-weight: 700; }
+.pt-soon { background: #ffea80; color: #593f00; font-weight: 700; }
+.pt-today, .pt-overdue { background: #ffc5c2; color: #9a1710; font-weight: 700; }
 .pt-pending { color: #bdc1c6; }
 .pentask-group-empty {
   padding: 14px 8px 18px;
@@ -617,7 +618,12 @@ body {
   font-size: 15px;
 }
 .pt-check-row input[type="checkbox"] {
-  width: 22px; height: 22px;
+  width: 22px; height: 22px; flex-shrink: 0;
+}
+.pt-check-name { margin: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+.pt-deadline {
+  flex: none; margin-left: auto; padding: 4px 7px; border-radius: 6px;
+  font-size: 13px; white-space: nowrap;
 }
 .pt-undo {
   cursor: pointer; padding: 8px 12px;
