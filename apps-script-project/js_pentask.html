@@ -42,7 +42,9 @@ var PenTask = {
   showMasterStatus: function() {
     ['pentask-master-status', 'pentask-modal-master-status'].forEach(function(id) {
       var el = document.getElementById(id);
-      if (el) el.textContent = PenTask.masterMessage;
+      if (!el) return;
+      el.textContent = PenTask.masterMessage;
+      el.hidden = !PenTask.masterMessage;
     });
   },
 
@@ -74,8 +76,7 @@ var PenTask = {
     }
     if (typeof google === 'undefined' || !google.script || !google.script.run) return;
     PenTask.masterRefreshing = true;
-    PenTask.masterMessage = '作業マスターの最新設定を確認しています…';
-    PenTask.showMasterStatus();
+    // 通常の更新は一覧を動かさず、警告は取得・保存に成功するまで残す。
     function failed(error) {
       PenTask.masterRefreshing = false;
       PenTask.masterCheckedAt = Date.now();
@@ -95,7 +96,7 @@ var PenTask = {
         var saved = App.writeSnapshot(App.snapshotData());
         PenTask.masterRefreshing = false;
         PenTask.masterCheckedAt = Date.now();
-        PenTask.masterMessage = saved ? '作業マスターの最新設定を反映しました' : '設定を表示しましたが、端末への保存を確認してください';
+        PenTask.masterMessage = saved ? '' : '設定を表示しましたが、端末への保存を確認してください';
         PenTask.showMasterStatus();
         PenTask.refreshVisible();
       }).withFailureHandler(failed).getPenTaskMaster(App.authToken);
@@ -374,7 +375,7 @@ var PenTask = {
     var title = isBreeding ? '交配舎ペン' : '分娩舎ペン';
     var note = isBreeding
       ? '種付日からの日数、母豚ワクチン'
-      : '最新分娩日からの日齢、子豚作業＋母豚ワクチン';
+      : '最新分娩日からの日齢、子豚作業';
     var taskTypes = rows.length && rows[0].taskTypes ? rows[0].taskTypes : [];
     var html = '<div class="loc-group-header">' + title + ' ' + rows.length + '件（' + note + '）</div>';
     if (rows.length === 0) {
