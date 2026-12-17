@@ -114,7 +114,7 @@ test('offline movement cannot assign piglet tasks to an unborn sow; an actual lo
   assert.deepEqual(env.shown, ['pentask-modal']);
 });
 
-test('farrowing vaccine reminders use actual age without changing other work or stored records', () => {
+test('piglet tasks use actual age, hide advance notices for the two post-weaning vaccines and mark due tasks with crosses', () => {
   const env = frontend([location('71', '1002', '分娩舎', '2026-08-05', '2026-11-27')]);
   const task = env.c.PenTask;
   task.setMaster({ farrowingTypes: ['去勢', '豚熱', '離乳後サーコ', '離乳後丹毒生', 'ワクチン未設定'],
@@ -124,15 +124,25 @@ test('farrowing vaccine reminders use actual age without changing other work or 
   assert.equal(pen.ageDays, 14);
   const before = copy(pen);
   for (const type of ['離乳後サーコ', '離乳後丹毒生']) {
-    assert.deepEqual(copy(task.taskDisplay(pen, type)), { state: 'soon', label: 'あと7日' });
+    assert.deepEqual(copy(task.taskDisplay(pen, type)), { state: 'pending', label: '－' });
   }
-  assert.equal(task.taskDisplay(pen, '去勢').label, '✗');
-  assert.equal(task.taskDisplay(pen, '豚熱').label, '11日超過');
+  assert.equal(task.taskDisplay(pen, '去勢').label, '×');
+  assert.equal(task.taskDisplay(pen, '豚熱').label, '×');
   assert.equal(task.taskDisplay(pen, 'ワクチン未設定').state, 'pending');
   assert.deepEqual(copy(pen), before);
   env.c.App.today = () => '2026-11-27';
   task.refreshTargetsLocal();
   const newborn = task.findPen('1002');
-  assert.equal(task.taskDisplay(newborn, '去勢').state, 'pending');
+  assert.equal(task.taskDisplay(newborn, '去勢').label, 'あと7日');
   assert.equal(task.taskDisplay(newborn, '豚熱').label, 'あと3日');
+  for (const [name, due] of [['去勢', 7], ['豚熱', 3], ['離乳後サーコ', 21], ['離乳後丹毒生', 21]]) {
+    for (let days = 1; days <= Math.min(7, due); days++) {
+      assert.equal(task.taskDisplay({ ...newborn, ageDays: due - days }, name).label,
+        name.startsWith('離乳後') ? '－' : 'あと' + days + '日');
+    }
+    assert.deepEqual(copy(task.taskDisplay({ ...newborn, ageDays: due }, name)), { state: 'today', label: '×' });
+    assert.deepEqual(copy(task.taskDisplay({ ...newborn, ageDays: due + 1 }, name)), { state: 'overdue', label: '×' });
+    newborn.tasks[name] = { state: 'done', date: '2026-12-01', dueDay: due };
+    assert.equal(task.taskDisplay({ ...newborn, ageDays: due + 1 }, name).label, '12-01');
+  }
 });
