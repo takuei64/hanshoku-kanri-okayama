@@ -129,6 +129,42 @@ test('交配舎のワクチン3列が幅360pxに収まり、7日前・当日・�
   } finally { await context.close(); }
 });
 
+test('分娩舎は去勢と豚熱だけ事前に残日数を示し、4項目とも当日以降は一覧と登録画面で×を示す', async ({ browser }) => {
+  const config = { ...master, farrowingTypes: ['去勢', '豚熱', '離乳後サーコ', '離乳後丹毒生'],
+    days: { ...master.days, 去勢: 7, 豚熱: 3, 離乳後サーコ: 21, 離乳後丹毒生: 21 } };
+  const initial = snapshot(config);
+  for (const [i, age] of [0, 3, 7, 8, 21, 22, 14, 20].entries()) {
+    const penNo = String(1001 + i);
+    initial.penList.push({ penNo, area: '分娩舎' });
+    initial.locationList.push({ penNo, area: '分娩舎', sowNo: String(901 + age), latestFarrowingDate: day(-age) });
+  }
+  const { context, page, control } = await setup(browser, initial);
+  control.master = config;
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.locator('[data-page="pentask"]').click();
+    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    const rows = page.locator('#pentask-list .pentask-table:not(.pentask-table-breeding) tbody tr');
+    await expect(rows.nth(0).locator('.pt-soon')).toHaveText(['あと7日', 'あと3日']);
+    await expect(rows.nth(1).locator('.pt-soon')).toHaveText('あと4日');
+    await expect(rows.nth(1).locator('.pt-today')).toHaveText('×');
+    await expect(rows.nth(2).locator('.pt-today')).toHaveText('×');
+    await expect(rows.nth(2).locator('.pt-overdue')).toHaveText('×');
+    await expect(rows.nth(3).locator('.pt-overdue')).toHaveText(['×', '×']);
+    await expect(rows.nth(4).locator('.pt-today')).toHaveText(['×', '×']);
+    await expect(rows.nth(5).locator('.pt-overdue.pt-cross')).toHaveText(['×', '×', '×', '×']);
+    for (const i of [6, 7]) {
+      await expect(rows.nth(i).locator('.pt-pending')).toHaveText(['－', '－']);
+      await expect(rows.nth(i).locator('.pt-soon')).toHaveCount(0);
+    }
+    await rows.nth(7).click();
+    await expect(page.locator('#pentask-checks .pt-deadline')).toHaveText(['×', '×']);
+    await page.locator('#pentask-modal .modal-close').click();
+    await rows.nth(4).click();
+    await expect(page.locator('#pentask-checks .pt-deadline.pt-cross')).toHaveText(['×', '×', '×', '×']);
+  } finally { await context.close(); }
+});
+
 test('圏外で日付が変わっても画面復帰時にARBPの残日数を更新し、チェックと入力日を保持する', async ({ browser }) => {
   const { context, page, control } = await setup(browser, snapshot(master));
   try {
