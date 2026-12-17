@@ -292,9 +292,14 @@
       url.searchParams.set('payload', JSON.stringify(callArgs));
       url.searchParams.set('_', String(Date.now()));
 
+      // 履歴を含む一覧の作成だけは、初回取得や全更新時に15秒を超えることがある。
+      var timeoutMs = Number(APP_CONFIG.requestTimeoutMs) || 15000;
+      if (method === 'getInitialDataCached' || method === 'refreshAllData') {
+        timeoutMs = Math.max(timeoutMs, 30000);
+      }
       var timeoutId = setTimeout(function() {
         PwaJsonp.finish(requestId, false, null, '通信がタイムアウトしました');
-      }, options.timeoutMs || Number(APP_CONFIG.requestTimeoutMs) || 15000);
+      }, options.timeoutMs || timeoutMs);
 
       PwaJsonp.calls[requestId] = {
         method: method,
