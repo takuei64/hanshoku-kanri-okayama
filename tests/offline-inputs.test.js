@@ -278,7 +278,7 @@ test('a delayed card response cannot overwrite an input that already synchronize
 test('every domain mutation stops before changing data or hiding its input if persistence fails', async () => {
   const actions = [
     async env => { env.c.Breeding.selectedSow = '42'; env.fill({ 'bt-value': 10, 'bt-date': '2026-10-09' }); await env.c.Breeding.submitBT(); },
-    async env => { env.c.Breeding.pendingAction = { type: 'mating', sowNo: '42' }; await env.c.Breeding.confirmStatus(); },
+    async env => { env.c.Breeding.openMatingModal('42'); await env.c.Breeding.confirmStatus(); },
     async env => { env.c.Breeding.pendingAction = { type: 'status', sowNo: '42', status: '測定終了' }; await env.c.Breeding.confirmStatus(); },
     async env => await env.c.Breeding.confirmDeleteBT('42', '2026-10-09', 10),
     async env => await env.c.PostMating.confirmDone('42'),
@@ -294,7 +294,7 @@ test('every domain mutation stops before changing data or hiding its input if pe
     async env => await env.c.SowCard.confirmDeleteFarrowing('42', '2026-09-01', 10, 1),
     async env => await env.c.SowCard.confirmDeleteWeaning('42', '2026-09-01', 9, 1),
     async env => await env.c.SowCard.confirmDelete('42', '2026-09-01', '', 10, ''),
-    async env => { env.c.Mating.sowNo = '42'; await env.c.Mating.submit(); }
+    async env => { env.c.Mating.open('42'); await env.c.Mating.submit(); }
   ];
   for (let i = 0; i < actions.length; i++) {
     const env = screens({ failSave: true });
@@ -303,6 +303,20 @@ test('every domain mutation stops before changing data or hiding its input if pe
     assert.deepEqual(env.snapshot(), before, `action ${i}`);
     assert.equal(env.hidden.length, 0, `action ${i}`);
     assert.equal(env.notices.length, 0, `action ${i}`);
+  }
+});
+
+test('a missing collection choice cannot silently create a new mating without a date and age', async () => {
+  for (const form of ['status', 'mating']) {
+    const env = screens();
+    if (form === 'status') env.c.Breeding.openMatingModal('42');
+    else env.c.Mating.open('42');
+    env.node(form + '-semen-chips').setAttribute('data-age-days', '');
+    if (form === 'status') await env.c.Breeding.confirmStatus();
+    else await env.c.Mating.submit();
+    assert.equal(env.c.OfflineSync.queue.length, 0);
+    assert.match(env.notices.at(-1), /採取日/);
+    assert.equal(env.hidden.length, 0);
   }
 });
 
