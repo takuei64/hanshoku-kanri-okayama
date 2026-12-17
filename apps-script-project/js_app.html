@@ -138,7 +138,9 @@ var App = {
       matingPlanList: typeof MatingPlan !== 'undefined' ? MatingPlan.list : [],
       semenMakers: typeof SemenMaker !== 'undefined' ? SemenMaker.load() : [],
       sowMasterReadOnly: App.sowMasterReadOnly,
-      penTaskConfig: {farrowingTypes:PenTask.farrowingTaskTypes, breedingTypes:PenTask.breedingTaskTypes, days:PenTask.dueDays},
+      penTaskConfig: {farrowingTypes: PenTask.farrowingTaskTypes, breedingTypes: PenTask.breedingTaskTypes,
+        weaningTypes: PenTask.weaningTaskTypes && PenTask.weaningTaskTypes.length ? PenTask.weaningTaskTypes : undefined,
+        days: PenTask.dueDays},
       __offlineApplied: App.snapshotApplied || []
     }));
   },
@@ -168,6 +170,9 @@ var App = {
     return App.snapshotData();
   },
   commitLocalMutation: function(op, before) {
+    if (/^(recordWeaning|recordNursingWeaning|changeNursingWeaning|updateWeaningRecord|deleteWeaningRecord)$/.test(op.type)) {
+      PenTask.refreshWeaningLocal(op);
+    }
     if (typeof SnapshotPatch === 'undefined') return App.captureSnapshot();
     op.localPatch = SnapshotPatch.diff(before, App.snapshotData());
     if (!OfflineSync.persist(op)) {

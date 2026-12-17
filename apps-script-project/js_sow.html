@@ -232,10 +232,13 @@ var SowLocation = {
     ReheatCheck.list = ReheatCheck.list.filter(function(s) { return String(s.sowNo) !== sowNo; });
     PostMating.list = PostMating.list.filter(function(s) { return String(s.sowNo) !== sowNo; });
     PregCheck.list = PregCheck.list.filter(function(s) { return String(s.sowNo) !== sowNo; });
+    // 離乳済みの子豚の接種予定は、母豚の廃用後も離乳日ごとに残す。
+    if (PenTask.refreshWeaningLocal) PenTask.refreshWeaningLocal();
     Nursing.list = Nursing.list.filter(function(s) { return String(s.sowNo) !== sowNo; });
     MatingPlan.list = MatingPlan.list.filter(function(s) { return String(s.sowNo) !== sowNo; });
     Nursing.updateSubTabBadge();
     for (var i = 0; i < PenTask.list.length; i++) {
+      if (PenTask.list[i].areaType === 'weaning') continue;
       PenTask.list[i].sows = PenTask.list[i].sows.filter(function(no) { return String(no) !== sowNo; });
     }
     PenTask.list = PenTask.list.filter(function(p) { return p.sows.length > 0; });
