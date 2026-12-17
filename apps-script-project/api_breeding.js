@@ -10,8 +10,8 @@
  *   - 初回データ: doGet()でHTMLに埋め込み
  */
 
-var CACHE_KEY_INITIAL = 'okayama_init_v165_nursing_history';
-var CACHE_KEY_MATING = 'matingMap_v4';
+var CACHE_KEY_INITIAL = 'okayama_init_v165_pregcheck20';
+var CACHE_KEY_MATING = 'matingMap_v5';
 var CACHE_TTL_INITIAL = 900;     // 15分
 var CACHE_TTL_MATING  = 21600;   // 6時間
 var CACHE_MAX_CHARS   = 95000;
@@ -85,8 +85,10 @@ function getLatestWeaningMap_(ss) {
 function updateMatingMapCache_(sowNo, dateStr) {
   var cache = getCache_();
   var cached = cache.get(CACHE_KEY_MATING);
-  var map = {};
-  if (cached) { try { map = JSON.parse(cached); } catch(e) {} }
+  // 既存の全頭分がない間は、今回の1件だけを最新として保存しない。
+  if (!cached) return;
+  var map;
+  try { map = JSON.parse(cached); } catch(e) { return; }
   if (!map[sowNo] || dateStr > map[sowNo]) map[sowNo] = dateStr;
   try { cache.put(CACHE_KEY_MATING, JSON.stringify(map), CACHE_TTL_MATING); } catch(e) {}
 }
@@ -406,6 +408,8 @@ function buildLocationListFromCurrent_(rows) {
       latestMoveDate: r.latestMoveDate || '',
       latestMatingDate: r.latestMatingDate || '',
       latestFarrowingDate: r.latestFarrowingDate || '',
+      pregnancyDoneDate: r.pregnancyDoneDate || '',
+      emptyDate: r.emptyDate || '',
       status: r.matingStatus || '',
       info: info,
       mateDays: r.latestMatingDate ? daysSince_(r.latestMatingDate, today) : 999
@@ -493,6 +497,9 @@ function buildReheatCheckListFromCurrent_(rows) {
   return result;
 }
 
+// 追い種付を含む最終種付日を0日目として数える。
+var PREG_CHECK_START_DAYS = 20;
+
 function buildPregnancyCheckListFromCurrent_(rows) {
   var today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -503,7 +510,7 @@ function buildPregnancyCheckListFromCurrent_(rows) {
     if (doneAfter_(r.pregnancyDoneDate, r.latestMatingDate)) continue;
     if (doneAfter_(r.emptyDate, r.latestMatingDate)) continue;
     var days = daysSince_(r.latestMatingDate, today);
-    if (days < 25 || days > 150) continue;
+    if (days < PREG_CHECK_START_DAYS || days > 150) continue;
     result.push({
       sowNo: String(r.sowNo),
       penNo: r.penNo || '不明',
@@ -967,7 +974,7 @@ function buildNoPenList_(parsed, latestMatingMap, latestFarrowingMap) {
 
 /**
  * 妊娠鑑定対象リスト
- * 条件: 種付25日以上 かつ 妊娠鑑定済/空胎でない
+ * 条件: 最終種付から20日以上 かつ 妊娠鑑定済/空胎でない
  *   測定終了は除外しない（再発確認終了→妊娠鑑定→移動 のワークフロー）
  */
 function buildPregnancyCheckList_(parsed, latestMatingMap) {
@@ -986,7 +993,7 @@ function buildPregnancyCheckList_(parsed, latestMatingMap) {
     var parts = mateDateStr.split('-');
     var mateDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
     var days = daysBetween(mateDate, today);
-    if (days < 25) continue;
+    if (days < PREG_CHECK_START_DAYS) continue;
 
     var pen = latestPen[sowNo] ? latestPen[sowNo].penNo : '不明';
     result.push({
@@ -1096,6 +1103,8 @@ function upsertCurrentRow_(ss, sowNo, patch) {
   var sheet = ensureCurrentStatusSheet_(ss);
   var found = findCurrentRow_(sheet, sowNo);
   var row = found.row || emptyCurrentRow_(sowNo);
+  if (typeof patch === 'function') patch = patch(row);
+  if (!patch) return;
   for (var k in patch) row[k] = patch[k];
   var values = currentRowToValues_(row);
   if (found.rowIndex) {
@@ -1260,7 +1269,17 @@ function recordMating(sowNo, dateStr, authToken, options) {
     appendNamedRecord_(matingSheet, [sn, date, '', ''], columns, values);
     breedingSheet.appendRow([date, sn, '', '', '通常']);
     markSowHistoryDirty_();
-    upsertCurrentRow_(ss, sn, { latestMatingDate: ds, matingStatus: '通常', breedingDoneDate: '', postMatingDoneDate: '', reheatDoneDate: '', pregnancyDoneDate: '', emptyDate: '' });
+    // 通信待ちなどで入力順が逆転しても、すでに記録された後日の判定や分娩を取り消さない。
+    upsertCurrentRow_(ss, sn, function(row) {
+      if (row.latestMatingDate >= ds) return null;
+      if (row.latestFarrowingDate >= ds || row.pregnancyDoneDate >= ds || row.emptyDate >= ds) {
+        return { latestMatingDate: ds };
+      }
+      return { latestMatingDate: ds, matingStatus: '通常', breedingDoneDate: '',
+        postMatingDoneDate: row.postMatingDoneDate >= ds ? row.postMatingDoneDate : '',
+        reheatDoneDate: row.reheatDoneDate >= ds ? row.reheatDoneDate : '',
+        pregnancyDoneDate: '', emptyDate: '' };
+    });
     updateMatingMapCache_(sn, ds); invalidateInitialCache_();
     var result = { success: true };
     if (semen) { result.semenCollectionDate = semen.semenCollectionDate; result.semenAgeDays = semen.semenAgeDays; }

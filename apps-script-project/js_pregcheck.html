@@ -4,6 +4,7 @@
 var PregCheck = {
   list: [],
   selectedSow: null,
+  startDays: 20,
 
   render: function() {
     var container = document.getElementById('pregcheck-list');
@@ -16,7 +17,7 @@ var PregCheck = {
       return;
     }
 
-    var html = '<div class="loc-group-header">鑑定対象 ' + PregCheck.list.length + '頭（種付25日以上）</div>';
+    var html = '<div class="loc-group-header">鑑定対象 ' + PregCheck.list.length + '頭（最終種付から' + PregCheck.startDays + '日以上）</div>';
     for (var i = 0; i < PregCheck.list.length; i++) {
       var s = PregCheck.list[i];
       html += '<div class="list-item" id="preg-' + s.sowNo + '" style="flex-wrap:wrap;gap:6px">';
@@ -36,38 +37,40 @@ var PregCheck = {
     container.innerHTML = html;
   },
 
-  confirm: async function(sowNo, status) {
-    var pregRow = null;
-    for (var i = 0; i < PregCheck.list.length; i++) {
-      if (String(PregCheck.list[i].sowNo) === String(sowNo)) {
-        pregRow = PregCheck.list[i];
-        break;
-      }
+  // 繁殖・妊鑑のどちらから判定しても、両方の一覧から外す。
+  finishLocal: function(sowNo, status, dateStr) {
+    var location = SowLocation.findSow(sowNo);
+    if (location && location.latestMatingDate > dateStr) return false;
+    PregCheck.list = PregCheck.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
+    ReheatCheck.list = ReheatCheck.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
+    if (location) {
+      location.status = status;
+      if (status === '空胎') location.emptyDate = dateStr;
+      else location.pregnancyDoneDate = dateStr;
     }
+    return true;
+  },
 
+  confirm: async function(sowNo, status) {
+    var pregRow = PregCheck.list.find(function(s) { return String(s.sowNo) === String(sowNo); });
+    if (!pregRow) return;
     var dateStr = App.today();
     if (!await OfflineSync.enqueueDurably('recordStatusChange', [sowNo, status, dateStr], { applyLocal: function() {
-    // ローカルで除去
-    PregCheck.list = PregCheck.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
-    setTimeout(function() { PregCheck.render(); }, 500);
-
-    if (status === '空胎' && pregRow && typeof Breeding !== 'undefined') {
-      Breeding.list = Breeding.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
-      Breeding.list.push({
-        sowNo: String(sowNo),
-        penNo: pregRow.penNo || '不明',
-        reason: '空胎 0日目',
-        group: 0,
-        days: 0,
-        status: '空胎',
-        reproductiveHistory: pregRow.reproductiveHistory,
-        btHistory: []
-      });
-      // 並び順は統合リストの描画時にペン番号昇順へ揃えられる
-    }
-
-    var location = SowLocation.findSow(sowNo);
-    if (location) location.status = status;
+      if (!PregCheck.finishLocal(sowNo, status, dateStr)) return;
+      setTimeout(function() { PregCheck.render(); }, 500);
+      if (status === '空胎') {
+        Breeding.list = Breeding.list.filter(function(s) { return String(s.sowNo) !== String(sowNo); });
+        Breeding.list.push({
+          sowNo: String(sowNo),
+          penNo: pregRow.penNo || '不明',
+          reason: '空胎 0日目',
+          group: 0,
+          days: 0,
+          status: '空胎',
+          reproductiveHistory: pregRow.reproductiveHistory,
+          btHistory: []
+        });
+      }
     } })) return;
     App.toast(status + ' No.' + sowNo);
   }
