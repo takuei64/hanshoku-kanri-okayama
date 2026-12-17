@@ -13,6 +13,14 @@ const queue = [
     createdAt: new Date().toISOString(), attempts: 1, error: '記録を確認してください', errorKind: 'permanent', retryable: false }
 ];
 
+async function expectSilentMasterRefresh(page) {
+  await expect.poll(() => page.evaluate(() => PenTask.masterCheckedAt > 0 && !PenTask.masterRefreshing)).toBe(true);
+  for (const id of ['pentask-master-status', 'pentask-modal-master-status']) {
+    await expect(page.locator('#' + id)).toHaveText('');
+    await expect(page.locator('#' + id)).toHaveJSProperty('hidden', true);
+  }
+}
+
 function snapshot(config, done = true) {
   return {
     morningList: [{ sowNo: '900', penNo: '1', reason: '確認', status: '通常', btHistory: [] }],
@@ -110,7 +118,7 @@ test('交配舎のワクチン3列が幅360pxに収まり、7日前・当日・�
   try {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.locator('[data-page="pentask"]').click();
-    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    await expectSilentMasterRefresh(page);
     const table = page.locator('#pentask-list .pentask-table-breeding');
     const rows = table.locator('tbody tr');
     await expect(rows).toHaveCount(cases.length + 1);
@@ -147,7 +155,10 @@ test('従来の設定が残っていても、離乳前の分娩舎には去勢�
   try {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.locator('[data-page="pentask"]').click();
-    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    await expectSilentMasterRefresh(page);
+    const headers = page.locator('#pentask-list .loc-group-header');
+    await expect(headers.first()).toHaveText('分娩舎ペン 6件（最新分娩日からの日齢、子豚作業）');
+    await expect(headers.last()).toContainText('種付日からの日数、母豚ワクチン');
     const table = page.locator('#pentask-list .pentask-table-farrowing');
     await expect(table.locator('th')).toHaveCount(5);
     await expect(table).not.toContainText(/サーコ|丹毒/);
@@ -161,6 +172,7 @@ test('従来の設定が残っていても、離乳前の分娩舎には去勢�
     await expect(rows.nth(3).locator('.pt-overdue')).toHaveText(['×', '×']);
     await expect(rows.nth(5).locator('.pt-overdue.pt-cross')).toHaveText(['×', '×']);
     await rows.nth(4).click();
+    await expect(page.locator('#pentask-modal-master-status')).toBeHidden();
     await expect(page.locator('#pentask-checks input')).toHaveCount(2);
     await expect(page.locator('#pentask-checks .pt-deadline.pt-cross')).toHaveText(['×', '×']);
   } finally { await context.close(); }
@@ -193,7 +205,7 @@ test('離乳日でまとめた頭数と7日後の×が母豚移動後も残り�
       await tab.click();
     };
     await openTasks();
-    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
+    await expectSilentMasterRefresh(page);
     const table = page.locator('#pentask-list .pentask-table-weaning');
     const rows = table.locator('tbody tr');
     await expect(rows).toHaveCount(3);
@@ -302,6 +314,7 @@ test('マスター取得失敗でも保存済み設定と作業を残し、未�
   try {
     await page.locator('[data-page="pentask"]').click();
     await expect(page.locator('#pentask-master-status')).toHaveText('最新設定を確認できませんでした。保存済みの設定を表示しています');
+    await expect(page.locator('#pentask-master-status')).toBeVisible();
     await expect(page.locator('#pentask-master-status')).not.toContainText('未設定');
     for (const type of types) await expect(page.locator('#pentask-list')).toContainText(type);
     expect(await page.evaluate(() => PenTask.dueDays)).toEqual(master.days);
@@ -319,8 +332,8 @@ test('取得失敗から30秒以内の通信復帰と画面復帰でもマスタ
     control.fail = false;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect.poll(() => control.requests.filter(r => r.method === 'getPenTaskMaster').length).toBeGreaterThan(failedRequests);
-    await expect(page.locator('#pentask-master-status')).toHaveText('作業マスターの最新設定を反映しました');
-    expect(await page.evaluate(() => PenTask.dueDays)).toEqual(master.days);
+    await expectSilentMasterRefresh(page);
+    await expect.poll(() => page.evaluate(() => PenTask.dueDays)).toEqual(master.days);
 
     // Editing the Sheet and returning immediately must bypass the 30-second read throttle.
     const beforeFocus = control.requests.filter(r => r.method === 'getPenTaskMaster').length;
