@@ -123,7 +123,7 @@ test('連携元で管理する母豚情報は編集先を案内し、再起動�
   } finally { await context.close(); }
 });
 
-test('スマホ幅でも繁殖カードの番号が大きく、発情兆候と当日枠を含めBT履歴が4列に収まる', async ({ browser }) => {
+test('スマホ幅でも繁殖カードの番号が大きく、発情兆候と当日枠を含めBT履歴が5列に収まる', async ({ browser }) => {
   const data = structuredClone(snapshot);
   const btHistory = Array.from({ length: 10 }, (_, i) => ({
     date: '2026-12-' + String(11 - i).padStart(2, '0'), bt: i === 2 ? 38.5 : 29 + i, heatSign: i % 2 === 0
@@ -136,7 +136,7 @@ test('スマホ幅でも繁殖カードの番号が大きく、発情兆候と�
       App.today = () => '2026-12-11';
       Breeding.render();
     });
-    for (const width of [320, 360, 393, 412]) {
+    for (const width of [320, 360, 384, 393, 412]) {
       await page.setViewportSize({ width, height: 840 });
       for (const [name, n] of [['#card-900', 7], ['#reheat-4169', 10]]) {
         const card = page.locator(name);
@@ -150,17 +150,30 @@ test('スマホ幅でも繁殖カードの番号が大きく、発情兆候と�
           return {
             sowSize: parseFloat(getComputedStyle(sow).fontSize), penSize: parseFloat(getComputedStyle(pen).fontSize),
             headerAligned: Math.abs(sow.getBoundingClientRect().top - pen.getBoundingClientRect().top) < 6,
+            historyHeight: el.querySelector('.bt-history').offsetHeight,
+            dateSize: parseFloat(getComputedStyle(chips[0].querySelector('.bt-day')).fontSize),
+            valueSize: parseFloat(getComputedStyle(chips[0].querySelector('.bt-reading')).fontSize),
             rows: [...new Set(tops)].map(top => tops.filter(y => y === top).length),
             fits: header.scrollWidth <= header.clientWidth && chips.every(chip =>
               chip.scrollWidth <= chip.clientWidth + 1 && chip.getBoundingClientRect().right <= innerWidth &&
-              chip.offsetHeight >= 40 && chip.offsetHeight <= 46)
+              chip.offsetWidth >= 48 && chip.offsetHeight >= 38 && chip.offsetHeight <= 40)
           };
         });
         expect(layout.sowSize).toBeGreaterThanOrEqual(23);
         expect(layout.penSize).toBeGreaterThanOrEqual(21);
         expect(layout.headerAligned).toBe(true);
-        expect(layout.rows).toEqual(n === 7 ? [4, 3] : [4, 4, 2]);
+        expect(layout.dateSize).toBeGreaterThanOrEqual(12);
+        expect(layout.valueSize).toBeGreaterThanOrEqual(width < 350 ? 15 : 16);
+        expect(layout.historyHeight).toBeLessThanOrEqual(80);
+        expect(layout.rows).toEqual(n === 7 ? [5, 2] : [5, 5]);
         expect(layout.fits).toBe(true);
+      }
+      if (width === 360) {
+        let message = '';
+        page.once('dialog', async dialog => { message = dialog.message(); await dialog.dismiss(); });
+        await page.locator('#card-900 .bt-chip').nth(4).click();
+        expect(message).toBe('BT値 33（2026-12-07）を削除しますか？');
+        await expect(page.locator('#card-900 .bt-chip')).toHaveCount(7);
       }
     }
   } finally { await context.close(); }
