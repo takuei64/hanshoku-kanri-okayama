@@ -36,9 +36,113 @@ var Breeding = {
     return { cls: 'type-rearing', label: '育成' };
   },
 
+  /** 測定終了に関係なく、現役母豚の現在の繁殖状態を判定する。 */
+  attentionReason: function(s, timeline) {
+  var status = String(s.status || s.matingStatus || '');
+  if (/廃用|死亡|淘汰/.test(status)) return '';
+  var date = function(v) { var m = String(v || '').match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/); return m ? m[1] + '-' + ('0'+m[2]).slice(-2) + '-' + ('0'+m[3]).slice(-2) : ''; };
+  var failureType = function(v) {
+    v = String(v || '');
+    if (/流産/.test(v)) return '流産後未種付け';
+    if (/空胎|不受胎|妊娠陰性/.test(v)) return '空胎・不受胎';
+    if (/^再発(?:情)?(?:確認済み?|あり)?$/.test(v)) return '再発情後未種付け';
+    return '';
+  };
+  var mate = date(s.latestMatingDate), farrow = date(s.latestFarrowingDate), move = date(s.latestMoveDate), preg = date(s.pregnancyDoneDate);
+  var failure = date(s.emptyDate), type = failureType(status), wean = '';
+  if (failure && !type) type = '空胎・不受胎';
+  (timeline || []).forEach(function(e) {
+    var d = date(e.date), label = e.event === '繁殖管理' ? failureType(e._status) : '';
+    if (e.event === '離乳' && d > wean) wean = d;
+    if (label && d && d >= failure) { failure = d; type = label; }
+    if (e.event === '種付') {
+      String(e.detail || '').split(' / ').forEach(function(part) {
+        var match = part.match(/^(再発情|流産):\s*(.*)$/);
+        if (!match) return;
+        var fd = date(match[2]);
+        if (fd && fd >= failure) { failure = fd; type = failureType(match[1]); }
+      });
+    }
+  });
+  if (failure && failure > farrow && failure >= mate && !(preg && preg > failure)) {
+    return mate && mate === failure ? '要確認（同日種付・判定）' : type || '空胎・不受胎';
+  }
+  if (!failure && type && (status !== '妊娠鑑定済') && (!farrow || (mate && mate >= farrow))) return type;
+  if (!mate && !farrow) return '育成・未種付け';
+  // 生後/離乳記録がない経産豚でも、分娩後に繁殖舎へ移動済みなら拾う。
+  if (farrow && (!mate || farrow > mate)) {
+    if (wean && wean >= farrow && wean > mate) return '離乳後未種付け';
+    var breedingArea = /^(ストール|交配舎|種付舎|繁殖舎)$/.test(String(s.area || '').trim());
+    if (breedingArea && move && move >= farrow) return '離乳後未種付け（移動）';
+  }
+  return '';
+},
+
+  renderAttentionPanel: function() {
+    var page = document.getElementById('page-breeding');
+    if (!page) return;
+    var panel = document.getElementById('attention-sows-panel');
+    if (!panel) {
+      panel = document.createElement('section');
+      panel.id = 'attention-sows-panel';
+      panel.className = 'card';
+      panel.style.borderLeft = '4px solid #c62828';
+      page.insertBefore(panel, page.firstChild);
+    }
+    // All active locations, not the time-limited BT measurement lists.
+    var groups = Object.create(null), seen = Object.create(null);
+    var active = (typeof SowLocation !== 'undefined' && SowLocation.list) || [];
+    active.forEach(function(s) {
+      var id = String(s.sowNo || '');
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      var card = typeof SowCard !== 'undefined' && SowCard.loadCached ? SowCard.loadCached(id) : null;
+      var reason = Breeding.attentionReason(s, card && card.timeline || []);
+      if (!reason) return;
+      (groups[reason] || (groups[reason] = [])).push(id);
+    });
+    var order = ['空胎・不受胎', '再発情後未種付け', '流産後未種付け', '育成・未種付け', '離乳後未種付け', '離乳後未種付け（移動）', '要確認（同日種付・判定）'];
+    var count = 0, unsure = 0;
+    order.forEach(function(reason) {
+      var n = (groups[reason] || []).length;
+      if (reason.indexOf('要確認') === 0) unsure += n; else count += n;
+    });
+    panel.textContent = '';
+    var title = document.createElement('strong');
+    title.style.cssText = 'display:block;font-size:16px;color:#b71c1c;margin-bottom:6px';
+    title.textContent = '要注意母豚（' + count + '頭' + (unsure ? '・要確認 ' + unsure + '頭' : '') + '）';
+    panel.appendChild(title);
+    if (!App.dataLoaded) {
+      var loading = document.createElement('div');
+      loading.textContent = 'データ読み込み中';
+      panel.appendChild(loading);
+      return;
+    }
+    if (!count && !unsure) {
+      var empty = document.createElement('div');
+      empty.textContent = '対象母豚なし';
+      panel.appendChild(empty);
+      return;
+    }
+    order.forEach(function(reason) {
+      var ids = groups[reason];
+      if (!ids || !ids.length) return;
+      ids.sort(function(a, b) { return (Number(a) - Number(b)) || a.localeCompare(b); });
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:baseline;flex-wrap:wrap;column-gap:7px;row-gap:3px;margin:5px 0;font-size:14px;line-height:1.4';
+      var label = document.createElement('span');
+      label.className = 'type-chip ' + (reason.indexOf('育成') === 0 ? 'type-rearing' : reason.indexOf('離乳') === 0 ? 'type-weaned' : 'type-empty');
+      label.textContent = reason + ' ' + ids.length;
+      var numbers = document.createElement('span');
+      numbers.textContent = ids.join('・');
+      row.appendChild(label); row.appendChild(numbers); panel.appendChild(row);
+    });
+  },
+
   /** キャッシュ済みデータで描画（サーバー呼出し不要） */
   render: function() {
     App.setDateDefault('move-date');
+    Breeding.renderAttentionPanel();
     MatingPlan.renderPanel();
 
     var container = document.getElementById('breeding-list');
